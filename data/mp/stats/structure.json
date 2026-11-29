@@ -861,6 +861,31 @@
 		],
 		"width": 1
 	},
+	"A0FuelDepot": {
+		"armour": 10,
+		"baseModel": "blbgen.pie",
+		"breadth": 1,
+		"buildPoints": 500,
+		"buildPower": 50,
+		"height": 1,
+		"hitpoints": 800,
+		"id": "A0FuelDepot",
+		"name": "Fuel Depot",
+		"rearmPoints": 100,
+		"resistance": 150,
+		"strength": "MEDIUM",
+		"structureModel": [
+			"mitanker.pie"
+		],
+		"thermal": 10,
+		"type": "FUEL DEPOT",
+		"userLimits": [
+			0,
+			10,
+			20
+		],
+		"width": 1
+	},
 	"AASite-QuadBof": {
 		"armour": 12,
 		"breadth": 1,

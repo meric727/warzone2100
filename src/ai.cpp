@@ -465,6 +465,7 @@ static SDWORD targetAttackWeightIfGreaterThan(SDWORD currentBest, BASE_OBJECT *p
 		case REF_FACTORY:
 		case REF_CYBORG_FACTORY:
 		case REF_REPAIR_FACILITY:
+		case REF_FUEL_DEPOT:
 			targetTypeBonus = WEIGHT_MILITARY_STRUCT;
 			break;
 		default:

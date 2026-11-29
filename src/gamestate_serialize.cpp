@@ -2485,6 +2485,9 @@ static nlohmann::ordered_json writeDroid(const DROID *d, bool onMission)
 	j["shieldPoints"] = d->shieldPoints;
 	j["shieldRegenTime"] = d->shieldRegenTime;
 	j["shieldInterruptRegenTime"] = d->shieldInterruptRegenTime;
+	j["fuel"] = d->fuel;
+	j["maxFuel"] = d->maxFuel;
+	j["fuelPowerCredit"] = d->fuelPowerCredit;
 	j["lastFrustratedTime"] = d->lastFrustratedTime;
 	j["resistance"] = d->resistance;
 	j["secondaryOrder"] = d->secondaryOrder;
@@ -2710,6 +2713,9 @@ static void readDroidPass1(GameWorld &world, const nlohmann::ordered_json &j, st
 	d->shieldPoints = j.at("shieldPoints").get<int32_t>();
 	d->shieldRegenTime = j.at("shieldRegenTime").get<uint32_t>();
 	d->shieldInterruptRegenTime = j.at("shieldInterruptRegenTime").get<uint32_t>();
+	d->maxFuel = j.value("maxFuel", d->maxFuel);
+	d->fuel = std::min<uint32_t>(d->maxFuel, j.value("fuel", d->maxFuel));
+	d->fuelPowerCredit = j.value("fuelPowerCredit", 0u);
 	d->lastFrustratedTime = j.at("lastFrustratedTime").get<uint32_t>();
 	d->resistance = j.at("resistance").get<int>();
 	d->secondaryOrder = j.at("secondaryOrder").get<uint32_t>();

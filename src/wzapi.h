@@ -1117,6 +1117,9 @@ namespace wzapi
 	bool setExperienceModifier(WZAPI_PARAMS(int player, int percent));
 	std::vector<const DROID *> enumCargo(WZAPI_PARAMS(const DROID *psDroid));
 	bool isSpectator(WZAPI_PARAMS(int player));
+	nlohmann::json aiPlanBaseRing(WZAPI_PARAMS(std::string propulsionName, int baseX, int baseY));
+	nlohmann::json aiAnalyzeTerritories(WZAPI_PARAMS(std::string propulsionName, int baseX, int baseY));
+	std::vector<scr_position> aiFindThreatRoute(WZAPI_PARAMS(std::string propulsionName, int startX, int startY, int goalX, int goalY, optional<int> _threatWeight));
 
 	nlohmann::json getWeaponInfo(WZAPI_PARAMS(std::string weaponName)) WZAPI_DEPRECATED;
 

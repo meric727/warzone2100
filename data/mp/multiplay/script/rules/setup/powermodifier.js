@@ -9,12 +9,14 @@ function setupPowerModifier(player)
 		setPowerModifier(125, player);
 	}
 
-	// insane difficulty is meant to be insane...
-	if (playerData[player].difficulty === INSANE)
+	const isFairPlayAI = playerData[player] && playerData[player].scriptName === "ageofai.js";
+
+	// insane difficulty is meant to be insane (except for non-cheating Age of AI)
+	if (!isFairPlayAI && playerData[player].difficulty === INSANE)
 	{
 		setPowerModifier(200 + 15 * powerType, player);
 	}
-	else if (playerData[player].difficulty === HARD)
+	else if (!isFairPlayAI && playerData[player].difficulty === HARD)
 	{
 		setPowerModifier(150 + 10 * powerType, player);
 	}

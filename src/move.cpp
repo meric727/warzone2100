@@ -1795,6 +1795,19 @@ SDWORD moveCalcDroidSpeed(DROID *psDroid)
 		speed = MIN_END_SPEED;
 	}
 
+	// Realistic vehicle fuel reserve & empty-tank auxiliary limp speed
+	if (droidUsesFuel(psDroid) && speed > 0)
+	{
+		if (psDroid->fuel == 0)
+		{
+			speed = std::max(12, (speed * 18) / 100);
+		}
+		else if (static_cast<uint64_t>(psDroid->fuel) * 100u < static_cast<uint64_t>(psDroid->maxFuel) * 15u)
+		{
+			speed = std::max(18, (speed * 65) / 100);
+		}
+	}
+
 	CHECK_DROID(psDroid);
 
 	return speed;

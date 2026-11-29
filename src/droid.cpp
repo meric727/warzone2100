@@ -149,6 +149,12 @@ static void droidBodyUpgrade(DROID *psDroid)
 	psDroid->originalBody = calcDroidBaseBody(psDroid);
 	int increase = psDroid->originalBody * factor / prev;
 	psDroid->body = MIN(psDroid->originalBody, (psDroid->body * increase) / factor + 1);
+	uint32_t prevMaxFuel = psDroid->maxFuel;
+	psDroid->maxFuel = calcDroidMaxFuel(psDroid);
+	if (prevMaxFuel > 0 && psDroid->maxFuel > prevMaxFuel)
+	{
+		psDroid->fuel = std::min(psDroid->maxFuel, static_cast<uint32_t>(static_cast<uint64_t>(psDroid->fuel) * psDroid->maxFuel / prevMaxFuel));
+	}
 	DROID_TEMPLATE sTemplate;
 	templateSetParts(psDroid, &sTemplate);
 	// update engine too
@@ -1019,6 +1025,8 @@ void droidUpdate(DROID *psDroid)
 		droidUpdateShields(psDroid);
 	}
 
+	droidUpdateFuel(psDroid);
+
 	/* Update the fire damage data */
 	if (psDroid->periodicalDamageStart != 0 && psDroid->periodicalDamageStart != gameTime - deltaGameTime)  // -deltaGameTime, since projectiles are updated after droids.
 	{
@@ -1108,6 +1116,245 @@ void droidUpdateShields(DROID *psDroid)
 UDWORD droidGetMaxShieldPoints(const DROID *psDroid)
 {
 	return 0; // currently disabled, but left for experimentation with different implementations
+}
+
+uint32_t calcDroidMaxFuel(const DROID *psDroid)
+{
+	if (!psDroid || !bMultiPlayer || psDroid->droidType == DROID_PERSON || psDroid->droidType == DROID_SUPERTRANSPORTER)
+	{
+		return 0;
+	}
+	const PROPULSION_STATS *psPropStats = psDroid->getPropulsionStats();
+	if (!psPropStats || psPropStats->propulsionType == PROPULSION_TYPE_LEGGED)
+	{
+		return 0; // Cyborgs and infantry are non-vehicular
+	}
+	const BODY_STATS *psBodyStats = psDroid->getBodyStats();
+	if (!psBodyStats)
+	{
+		return 0;
+	}
+
+	uint32_t baseTank = 100000; // 100.0 L in millifuel
+	switch (psBodyStats->size)
+	{
+	case SIZE_LIGHT:
+		baseTank = 90000;
+		break;
+	case SIZE_MEDIUM:
+		baseTank = 140000;
+		break;
+	case SIZE_HEAVY:
+		baseTank = 200000;
+		break;
+	case SIZE_SUPER_HEAVY:
+	default:
+		baseTank = 260000;
+		break;
+	}
+
+	// Scale tank realistically with chassis engine output (each 250 engine power adds 1.0 L tank space)
+	uint32_t engineTankBonus = std::min<uint32_t>(120000u, (psBodyStats->base.power / 250u) * 1000u);
+	return baseTank + engineTankBonus;
+}
+
+bool droidUsesFuel(const DROID *psDroid)
+{
+	return psDroid != nullptr && psDroid->maxFuel > 0;
+}
+
+bool droidRefuelWithPower(DROID *psDroid, uint32_t maxMillifuelStep)
+{
+	if (!droidUsesFuel(psDroid) || psDroid->fuel >= psDroid->maxFuel || maxMillifuelStep == 0)
+	{
+		return false;
+	}
+
+	uint32_t needed = std::min<uint32_t>(maxMillifuelStep, psDroid->maxFuel - psDroid->fuel);
+	while (psDroid->fuelPowerCredit < needed)
+	{
+		if (getPower(psDroid->player) < 1)
+		{
+			break;
+		}
+		usePower(psDroid->player, 1);
+		psDroid->fuelPowerCredit += WZ_MILLIFUEL_PER_POWER;
+	}
+
+	if (psDroid->fuelPowerCredit == 0)
+	{
+		return false;
+	}
+
+	uint32_t added = std::min<uint32_t>(needed, psDroid->fuelPowerCredit);
+	psDroid->fuel += added;
+	psDroid->fuelPowerCredit -= added;
+	return added > 0;
+}
+
+uint32_t droidFuelRefillStep(const DROID *psDroid, uint32_t rearmPoints)
+{
+	if (!droidUsesFuel(psDroid) || rearmPoints == 0)
+	{
+		return 0;
+	}
+	// A rearm pad reloads a VTOL completely in (weight / rearmPoints) seconds; fuel uses the same rate.
+	const uint64_t weight = std::max<uint32_t>(1u, psDroid->weight);
+	const uint64_t step = static_cast<uint64_t>(psDroid->maxFuel) * rearmPoints * deltaGameTime / (weight * GAME_TICKS_PER_SEC);
+	return static_cast<uint32_t>(std::max<uint64_t>(1u, step));
+}
+
+STRUCTURE *droidFindNearestFuelDepot(const DROID *psDroid)
+{
+	if (psDroid == nullptr || psDroid->player >= MAX_PLAYERS)
+	{
+		return nullptr;
+	}
+	STRUCTURE *psBest = nullptr;
+	int64_t bestDistSq = 0;
+	for (STRUCTURE *psStruct : gameWorld.objects.structures[psDroid->player])
+	{
+		if (psStruct->died || psStruct->status != SS_BUILT || psStruct->pStructureType->type != REF_FUEL_DEPOT)
+		{
+			continue;
+		}
+		const int64_t dx = psStruct->pos.x - psDroid->pos.x;
+		const int64_t dy = psStruct->pos.y - psDroid->pos.y;
+		const int64_t distSq = dx * dx + dy * dy;
+		if (psBest == nullptr || distSq < bestDistSq)
+		{
+			psBest = psStruct;
+			bestDistSq = distSq;
+		}
+	}
+	return psBest;
+}
+
+void droidUpdateFuel(DROID *psDroid)
+{
+	if (!droidUsesFuel(psDroid))
+	{
+		return;
+	}
+
+	// VTOLs parked on a Rearm Pad refuel from player Energy (Power) at the pad's rearm rate
+	if (psDroid->isVtol() && psDroid->action == DACTION_WAITDURINGREARM && psDroid->sMove.Status == MOVEINACTIVE)
+	{
+		uint32_t rearmPoints = 100;
+		const BASE_OBJECT *psPad = psDroid->psActionTarget[0];
+		if (psPad != nullptr && psPad->type == OBJ_STRUCTURE)
+		{
+			rearmPoints = static_cast<uint32_t>(std::max(0, getBuildingRearmPoints(static_cast<const STRUCTURE *>(psPad))));
+		}
+		droidRefuelWithPower(psDroid, droidFuelRefillStep(psDroid, rearmPoints));
+		return;
+	}
+
+	// Units carried inside a transporter do not burn their own fuel
+	if (psDroid->flags.test(OBJECT_FLAG_UNSELECTABLE))
+	{
+		return;
+	}
+
+	const PROPULSION_STATS *psPropStats = psDroid->getPropulsionStats();
+	uint32_t propFactor = 100;
+	if (psPropStats)
+	{
+		switch (psPropStats->propulsionType)
+		{
+		case PROPULSION_TYPE_WHEELED:
+			propFactor = 85;
+			break;
+		case PROPULSION_TYPE_HALF_TRACKED:
+			propFactor = 105;
+			break;
+		case PROPULSION_TYPE_PROPELLOR:
+			propFactor = 110;
+			break;
+		case PROPULSION_TYPE_TRACKED:
+			propFactor = 130;
+			break;
+		case PROPULSION_TYPE_HOVER:
+			propFactor = 135;
+			break;
+		case PROPULSION_TYPE_LIFT:
+			propFactor = 175;
+			break;
+		default:
+			propFactor = 100;
+			break;
+		}
+	}
+
+	uint32_t weightFactor = 100u + std::min<uint32_t>(200u, psDroid->weight / 25u);
+	int32_t dx = psDroid->pos.x - psDroid->prevSpacetime.pos.x;
+	int32_t dy = psDroid->pos.y - psDroid->prevSpacetime.pos.y;
+	uint32_t distMoved = static_cast<uint32_t>(iHypot(dx, dy));
+
+	uint32_t burn = 0;
+	if (distMoved > 0)
+	{
+		burn += static_cast<uint32_t>((static_cast<uint64_t>(distMoved) * propFactor * weightFactor) / 6800u);
+		if (burn == 0)
+		{
+			burn = 1;
+		}
+	}
+
+	// Airborne VTOL loiter thrust consumption
+	if (psDroid->isVtol() && psDroid->sMove.Status != MOVEINACTIVE)
+	{
+		burn += 16u;
+	}
+	// Active heavy construction hydraulics consumption
+	else if (psDroid->action == DACTION_BUILD)
+	{
+		burn += 5u;
+	}
+
+	if (burn > 0)
+	{
+		psDroid->fuel = (psDroid->fuel > burn) ? (psDroid->fuel - burn) : 0u;
+	}
+
+	// Airborne VTOLs below 18% fuel automatically return to Rearm Pad before stalling
+	if (psDroid->isVtol()
+	    && !psDroid->isVtolRearming()
+	    && psDroid->sMove.Status != MOVEINACTIVE
+	    && static_cast<uint64_t>(psDroid->fuel) * 100u < static_cast<uint64_t>(psDroid->maxFuel) * 18u)
+	{
+		moveToRearm(psDroid);
+	}
+
+	// Release Fuel Depot guard parking once tank is full so waiting vehicles can pull in
+	if (!psDroid->isVtol()
+	    && psDroid->fuel >= psDroid->maxFuel
+	    && psDroid->order.type == DORDER_GUARD
+	    && psDroid->order.psObj != nullptr
+	    && psDroid->order.psObj->type == OBJ_STRUCTURE
+	    && static_cast<const STRUCTURE *>(psDroid->order.psObj)->pStructureType->type == REF_FUEL_DEPOT)
+	{
+		orderDroid(psDroid, DORDER_STOP, ModeImmediate);
+	}
+
+	// Idle ground vehicles running low drive to the nearest Fuel Depot on their own (checked every ~3 s).
+	if (!psDroid->isVtol()
+	    && psDroid->order.type == DORDER_NONE
+	    && psDroid->action == DACTION_NONE
+	    && static_cast<uint64_t>(psDroid->fuel) * 100u < static_cast<uint64_t>(psDroid->maxFuel) * FUEL_LOW_PERCENT
+	    && (psDroid->id + gameTime) / 3000 != (psDroid->id + gameTime - deltaGameTime) / 3000)
+	{
+		STRUCTURE *psDepot = droidFindNearestFuelDepot(psDroid);
+		if (psDepot != nullptr)
+		{
+			const int64_t dx = psDepot->pos.x - psDroid->pos.x;
+			const int64_t dy = psDepot->pos.y - psDroid->pos.y;
+			if (dx * dx + dy * dy > static_cast<int64_t>(FUEL_DEPOT_RANGE) * FUEL_DEPOT_RANGE)
+			{
+				orderDroidObj(psDroid, DORDER_GUARD, psDepot, ModeImmediate);
+			}
+		}
+	}
 }
 
 /* See if a droid is next to a structure */
@@ -1946,6 +2193,9 @@ DROID *reallyBuildDroid(GameWorld& world, const DROID_TEMPLATE *pTemplate, Posit
 	droid.body = calcDroidBaseBody(&droid); // includes upgrades
 	ASSERT(droid.body > 0, "Invalid number of hitpoints");
 	droid.originalBody = droid.body;
+	droid.maxFuel = calcDroidMaxFuel(&droid);
+	droid.fuel = droid.maxFuel;
+	droid.fuelPowerCredit = 0;
 
 	/* Set droid's initial illumination */
 	droid.sDisplay.imd = BODY_IMD(&droid, droid.player);
@@ -3370,6 +3620,11 @@ bool vtolHappy(const DROID *psDroid)
 	if (psDroid->isDamaged())
 	{
 		// VTOLs with less health than their original aren't happy
+		return false;
+	}
+
+	if (droidUsesFuel(psDroid) && psDroid->fuel < psDroid->maxFuel && getPower(psDroid->player) >= 1)
+	{
 		return false;
 	}
 

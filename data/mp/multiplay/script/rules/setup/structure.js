@@ -4,5 +4,6 @@ function setupStructure(player)	// inside hackNetOff()
 	enableStructure("A0LightFactory", player);
 	enableStructure("A0ResourceExtractor", player);
 	enableStructure("A0PowerGenerator", player);
+	enableStructure("A0FuelDepot", player);
 	enableStructure("A0ResearchFacility", player);
 }

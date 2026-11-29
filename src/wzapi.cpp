@@ -87,9 +87,12 @@
 #include "gamehistorylogger.h"
 #include "hci/quickchat.h"
 #include "screens/guidescreen.h"
+#include "fpath.h"
 
 #include <list>
 #include <cmath>
+#include <queue>
+#include <algorithm>
 
 /// Assert for scripts that give useful backtraces and other info.
 #if defined(SCRIPT_ASSERT)
@@ -5016,6 +5019,7 @@ nlohmann::json wzapi::getUsefulConstants()
 	constants["CYBORG_FACTORY"] = REF_CYBORG_FACTORY;
 	constants["VTOL_FACTORY"] = REF_VTOL_FACTORY;
 	constants["REARM_PAD"] = REF_REARM_PAD;
+	constants["FUEL_DEPOT"] = REF_FUEL_DEPOT;
 	constants["SAT_UPLINK"] = REF_SAT_UPLINK;
 	constants["GATE"] = REF_GATE;
 	constants["LASSAT"] = REF_LASSAT;
@@ -5183,4 +5187,1031 @@ void wzapi::processScriptQueuedObjectRemovals()
 		}
 	}
 	queuedObjRemovals.clear();
+}
+
+namespace
+{
+struct DinicEdge
+{
+	int to;
+	int rev;
+	int cap;
+};
+
+class DinicSolver
+{
+public:
+	explicit DinicSolver(int n)
+		: adj(n), level(n, -1), ptr(n, 0)
+	{
+	}
+
+	void addEdge(int u, int v, int cap)
+	{
+		DinicEdge fwd{v, static_cast<int>(adj[v].size()), cap};
+		DinicEdge bwd{u, static_cast<int>(adj[u].size()), 0};
+		adj[u].push_back(fwd);
+		adj[v].push_back(bwd);
+	}
+
+	int maxFlow(int s, int t)
+	{
+		int flow = 0;
+		while (bfs(s, t))
+		{
+			std::fill(ptr.begin(), ptr.end(), 0);
+			while (int pushed = dfs(s, t, 0x3FFFFFFF))
+			{
+				flow += pushed;
+			}
+		}
+		return flow;
+	}
+
+	std::vector<uint8_t> reachableFrom(int s) const
+	{
+		std::vector<uint8_t> vis(adj.size(), 0);
+		std::queue<int> q;
+		vis[s] = 1;
+		q.push(s);
+		while (!q.empty())
+		{
+			int u = q.front();
+			q.pop();
+			for (const auto &e : adj[u])
+			{
+				if (e.cap > 0 && !vis[e.to])
+				{
+					vis[e.to] = 1;
+					q.push(e.to);
+				}
+			}
+		}
+		return vis;
+	}
+
+private:
+	std::vector<std::vector<DinicEdge>> adj;
+	std::vector<int> level;
+	std::vector<size_t> ptr;
+
+	bool bfs(int s, int t)
+	{
+		std::fill(level.begin(), level.end(), -1);
+		level[s] = 0;
+		std::queue<int> q;
+		q.push(s);
+		while (!q.empty())
+		{
+			int u = q.front();
+			q.pop();
+			for (const auto &e : adj[u])
+			{
+				if (e.cap > 0 && level[e.to] == -1)
+				{
+					level[e.to] = level[u] + 1;
+					q.push(e.to);
+				}
+			}
+		}
+		return level[t] != -1;
+	}
+
+	int dfs(int u, int t, int pushed)
+	{
+		if (pushed == 0 || u == t)
+		{
+			return pushed;
+		}
+		for (size_t &cid = ptr[u]; cid < adj[u].size(); ++cid)
+		{
+			auto &e = adj[u][cid];
+			if (level[u] + 1 != level[e.to] || e.cap == 0)
+			{
+				continue;
+			}
+			int tr = dfs(e.to, t, std::min(pushed, e.cap));
+			if (tr == 0)
+			{
+				continue;
+			}
+			e.cap -= tr;
+			adj[e.to][e.rev].cap += tr;
+			return tr;
+		}
+		return 0;
+	}
+};
+
+static inline bool isTerrainPassableForPropulsion(int x, int y, PROPULSION_TYPE propType)
+{
+	if (x <= 0 || y <= 0 || x >= gameWorld.map.width - 1 || y >= gameWorld.map.height - 1)
+	{
+		return false;
+	}
+	const MAPTILE *psTile = mapTile(gameWorld.map, x, y);
+	if (!psTile)
+	{
+		return false;
+	}
+	const auto ter = ::terrainType(psTile);
+	if (ter == TER_CLIFFFACE)
+	{
+		return false;
+	}
+	if (ter == TER_WATER && propType != PROPULSION_TYPE_HOVER && propType != PROPULSION_TYPE_LIFT && propType != PROPULSION_TYPE_PROPELLOR)
+	{
+		return false;
+	}
+	return true;
+}
+
+static Vector2i findNearestWalkableTile(int cx, int cy, PROPULSION_TYPE propType, int maxRadius = 8)
+{
+	cx = std::clamp(cx, 1, std::max(1, gameWorld.map.width - 2));
+	cy = std::clamp(cy, 1, std::max(1, gameWorld.map.height - 2));
+	if (!fpathBlockingTileScrollIgnored(gameWorld.map, cx, cy, propType))
+	{
+		return Vector2i(cx, cy);
+	}
+	for (int r = 1; r <= maxRadius; ++r)
+	{
+		for (int dy = -r; dy <= r; ++dy)
+		{
+			for (int dx = -r; dx <= r; ++dx)
+			{
+				if (std::max(std::abs(dx), std::abs(dy)) != r)
+				{
+					continue;
+				}
+				int nx = cx + dx;
+				int ny = cy + dy;
+				if (nx > 0 && ny > 0 && nx < gameWorld.map.width - 1 && ny < gameWorld.map.height - 1
+				    && !fpathBlockingTileScrollIgnored(gameWorld.map, nx, ny, propType))
+				{
+					return Vector2i(nx, ny);
+				}
+			}
+		}
+	}
+	return Vector2i(cx, cy);
+}
+} // anonymous namespace
+
+nlohmann::json wzapi::aiPlanBaseRing(WZAPI_PARAMS(std::string propulsionName, int baseX, int baseY))
+{
+	const int player = context.player();
+	SCRIPT_ASSERT_PLAYER(nlohmann::json::object(), context, player);
+	int propulsionIndex = getCompFromName(COMP_PROPULSION, WzString::fromUtf8(propulsionName));
+	SCRIPT_ASSERT(nlohmann::json::object(), context, propulsionIndex > 0, "No such propulsion: %s", propulsionName.c_str());
+	const PROPULSION_TYPE propType = asPropulsionStats[propulsionIndex].propulsionType;
+
+	const int mapW = gameWorld.map.width;
+	const int mapH = gameWorld.map.height;
+	baseX = std::clamp(baseX, 1, std::max(1, mapW - 2));
+	baseY = std::clamp(baseY, 1, std::max(1, mapH - 2));
+
+	constexpr int FIT_R = 34;
+	constexpr int FIT_W = 2 * FIT_R + 1;
+	constexpr int FIT_N = FIT_W * FIT_W;
+	constexpr int FIT_MARGIN = 5;
+	constexpr int FIT_FAR = 24;
+	constexpr int FIT_INF = 0x3FFFFFFF;
+
+	const int x0 = baseX - FIT_R;
+	const int y0 = baseY - FIT_R;
+
+	enum TileRole : uint8_t { ROLE_BLOCKED = 0, ROLE_OPEN = 1, ROLE_OWN_WALL = 2, ROLE_SRC = 3, ROLE_SNK = 4 };
+	std::vector<uint8_t> role(FIT_N, ROLE_BLOCKED);
+	std::vector<int> distTown(FIT_N, 999);
+	std::vector<int> distEnemy(FIT_N, 999);
+
+	std::vector<Vector2i> coreTownPts;
+	coreTownPts.emplace_back(baseX, baseY);
+
+	for (const STRUCTURE *psStruct : gameWorld.objects.structures[player])
+	{
+		if (!psStruct || psStruct->died)
+		{
+			continue;
+		}
+		int sx = map_coord(psStruct->pos.x);
+		int sy = map_coord(psStruct->pos.y);
+		const auto stype = psStruct->pStructureType->type;
+		if (stype == REF_WALL || stype == REF_WALLCORNER || stype == REF_GATE || stype == REF_DEFENSE)
+		{
+			int lx = sx - x0;
+			int ly = sy - y0;
+			if (lx >= 0 && ly >= 0 && lx < FIT_W && ly < FIT_W)
+			{
+				role[ly * FIT_W + lx] = ROLE_OWN_WALL;
+			}
+			continue;
+		}
+		if (std::max(std::abs(sx - baseX), std::abs(sy - baseY)) <= 20)
+		{
+			coreTownPts.emplace_back(sx, sy);
+		}
+	}
+
+	std::vector<Vector2i> seenEnemyStructures;
+	for (int p = 0; p < MAX_PLAYERS; ++p)
+	{
+		if (p == player || aiCheckAlliances(player, p))
+		{
+			continue;
+		}
+		for (const STRUCTURE *psStruct : gameWorld.objects.structures[p])
+		{
+			if (!psStruct || psStruct->died || psStruct->visible[player] == 0)
+			{
+				continue;
+			}
+			int sx = map_coord(psStruct->pos.x);
+			int sy = map_coord(psStruct->pos.y);
+			if (std::max(std::abs(sx - baseX), std::abs(sy - baseY)) <= FIT_R + 20)
+			{
+				seenEnemyStructures.emplace_back(sx, sy);
+			}
+		}
+	}
+
+	for (int ly = 0; ly < FIT_W; ++ly)
+	{
+		int gy = y0 + ly;
+		for (int lx = 0; lx < FIT_W; ++lx)
+		{
+			int gx = x0 + lx;
+			int idx = ly * FIT_W + lx;
+			if (!isTerrainPassableForPropulsion(gx, gy, propType))
+			{
+				role[idx] = ROLE_BLOCKED;
+				continue;
+			}
+			int dTown = 999;
+			for (const auto &pt : coreTownPts)
+			{
+				dTown = std::min(dTown, std::max(std::abs(gx - pt.x), std::abs(gy - pt.y)));
+			}
+			distTown[idx] = dTown;
+
+			int dEnemy = 999;
+			for (const auto &ept : seenEnemyStructures)
+			{
+				dEnemy = std::min(dEnemy, std::max(std::abs(gx - ept.x), std::abs(gy - ept.y)));
+			}
+			distEnemy[idx] = dEnemy;
+
+			if (dTown <= FIT_MARGIN)
+			{
+				role[idx] = ROLE_SRC;
+			}
+			else if (lx == 0 || ly == 0 || lx == FIT_W - 1 || ly == FIT_W - 1 || dTown >= FIT_FAR || dEnemy <= dTown)
+			{
+				role[idx] = ROLE_SNK;
+			}
+			else if (role[idx] != ROLE_OWN_WALL)
+			{
+				role[idx] = ROLE_OPEN;
+			}
+		}
+	}
+
+	const int S = 2 * FIT_N;
+	const int T = 2 * FIT_N + 1;
+	DinicSolver dinic(2 * FIT_N + 2);
+
+	static constexpr int dx8[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
+	static constexpr int dy8[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
+
+	for (int ly = 0; ly < FIT_W; ++ly)
+	{
+		for (int lx = 0; lx < FIT_W; ++lx)
+		{
+			int idx = ly * FIT_W + lx;
+			uint8_t r = role[idx];
+			if (r == ROLE_BLOCKED)
+			{
+				continue;
+			}
+			int inNode = 2 * idx;
+			int outNode = 2 * idx + 1;
+
+			if (r == ROLE_SRC)
+			{
+				dinic.addEdge(S, inNode, FIT_INF);
+				dinic.addEdge(inNode, outNode, FIT_INF);
+			}
+			else if (r == ROLE_SNK)
+			{
+				dinic.addEdge(inNode, outNode, FIT_INF);
+				dinic.addEdge(outNode, T, FIT_INF);
+			}
+			else
+			{
+				int cap = (r == ROLE_OWN_WALL) ? 2 : (10 + distTown[idx] / 3);
+				dinic.addEdge(inNode, outNode, cap);
+			}
+
+			for (int d = 0; d < 8; ++d)
+			{
+				int nx = lx + dx8[d];
+				int ny = ly + dy8[d];
+				if (nx >= 0 && ny >= 0 && nx < FIT_W && ny < FIT_W)
+				{
+					int nidx = ny * FIT_W + nx;
+					if (role[nidx] != ROLE_BLOCKED)
+					{
+						dinic.addEdge(outNode, 2 * nidx, FIT_INF);
+					}
+				}
+			}
+		}
+	}
+
+	int flowCost = dinic.maxFlow(S, T);
+	std::vector<uint8_t> vis = dinic.reachableFrom(S);
+
+	std::vector<Vector2i> cutTiles;
+	for (int ly = 0; ly < FIT_W; ++ly)
+	{
+		for (int lx = 0; lx < FIT_W; ++lx)
+		{
+			int idx = ly * FIT_W + lx;
+			if ((role[idx] == ROLE_OPEN || role[idx] == ROLE_OWN_WALL) && vis[2 * idx] && !vis[2 * idx + 1])
+			{
+				cutTiles.emplace_back(x0 + lx, y0 + ly);
+			}
+		}
+	}
+
+	// Pick up to 3 gate openings aligned with cardinal/diagonal exit rays toward map center & oils
+	std::vector<Vector2i> exitTargets;
+	exitTargets.emplace_back(mapW / 2, mapH / 2);
+	for (const FEATURE *psFeat : gameWorld.objects.features[0])
+	{
+		if (psFeat && !psFeat->died && psFeat->psStats->subType == FEAT_OIL_RESOURCE)
+		{
+			int ox = map_coord(psFeat->pos.x);
+			int oy = map_coord(psFeat->pos.y);
+			int d = std::max(std::abs(ox - baseX), std::abs(oy - baseY));
+			if (d >= 12 && d <= 55)
+			{
+				exitTargets.emplace_back(ox, oy);
+			}
+		}
+	}
+
+	std::vector<Vector2i> gateCenters;
+	for (const auto &target : exitTargets)
+	{
+		if (gateCenters.size() >= 3)
+		{
+			break;
+		}
+		int bestIdx = -1;
+		int bestScore = 0x3FFFFFFF;
+		for (size_t i = 0; i < cutTiles.size(); ++i)
+		{
+			const auto &ct = cutTiles[i];
+			bool tooClose = false;
+			for (const auto &gc : gateCenters)
+			{
+				if (std::max(std::abs(ct.x - gc.x), std::abs(ct.y - gc.y)) < 10)
+				{
+					tooClose = true;
+					break;
+				}
+			}
+			if (tooClose)
+			{
+				continue;
+			}
+			int dToBase = iHypot(ct.x - baseX, ct.y - baseY);
+			int dToTarget = iHypot(target.x - ct.x, target.y - ct.y);
+			int score = dToBase + dToTarget;
+			if (score < bestScore)
+			{
+				bestScore = score;
+				bestIdx = static_cast<int>(i);
+			}
+		}
+		if (bestIdx >= 0)
+		{
+			gateCenters.push_back(cutTiles[bestIdx]);
+		}
+	}
+
+	nlohmann::json wallArr = nlohmann::json::array();
+	nlohmann::json gateArr = nlohmann::json::array();
+	nlohmann::json towerArr = nlohmann::json::array();
+
+	std::vector<Vector2i> chosenTowers;
+	for (const auto &ct : cutTiles)
+	{
+		bool isGatePassage = false;
+		for (const auto &gc : gateCenters)
+		{
+			if (std::max(std::abs(ct.x - gc.x), std::abs(ct.y - gc.y)) <= 1)
+			{
+				isGatePassage = true;
+				break;
+			}
+		}
+		if (isGatePassage)
+		{
+			gateArr.push_back({{"x", ct.x}, {"y", ct.y}});
+		}
+		else
+		{
+			wallArr.push_back({{"x", ct.x}, {"y", ct.y}});
+		}
+	}
+
+	// Place defensive towers 1-2 tiles inside the cut, prioritizing gate flanks first
+	auto tryAddTowerInside = [&](const Vector2i &anchor, int minSpacing) {
+		int bestX = -1;
+		int bestY = -1;
+		int bestBaseDist = 0x3FFFFFFF;
+		for (int dy = -2; dy <= 2; ++dy)
+		{
+			for (int dx = -2; dx <= 2; ++dx)
+			{
+				if (dx == 0 && dy == 0)
+				{
+					continue;
+				}
+				int tx = anchor.x + dx;
+				int ty = anchor.y + dy;
+				int lx = tx - x0;
+				int ly = ty - y0;
+				if (lx <= 0 || ly <= 0 || lx >= FIT_W - 1 || ly >= FIT_W - 1)
+				{
+					continue;
+				}
+				int tidx = ly * FIT_W + lx;
+				if (!vis[2 * tidx] || !vis[2 * tidx + 1])
+				{
+					continue; // must be strictly on the inside (SRC side) of the cut
+				}
+				bool blockedGate = false;
+				for (const auto &gc : gateCenters)
+				{
+					if (std::max(std::abs(tx - gc.x), std::abs(ty - gc.y)) <= 1)
+					{
+						blockedGate = true;
+						break;
+					}
+				}
+				if (blockedGate)
+				{
+					continue;
+				}
+				int dBase = iHypot(tx - baseX, ty - baseY);
+				if (dBase < bestBaseDist)
+				{
+					bestBaseDist = dBase;
+					bestX = tx;
+					bestY = ty;
+				}
+			}
+		}
+		if (bestX >= 0)
+		{
+			for (const auto &existing : chosenTowers)
+			{
+				if (std::max(std::abs(existing.x - bestX), std::abs(existing.y - bestY)) < minSpacing)
+				{
+					return;
+				}
+			}
+			chosenTowers.emplace_back(bestX, bestY);
+			towerArr.push_back({{"x", bestX}, {"y", bestY}});
+		}
+	};
+
+	for (const auto &gc : gateCenters)
+	{
+		for (const auto &ct : cutTiles)
+		{
+			int d = std::max(std::abs(ct.x - gc.x), std::abs(ct.y - gc.y));
+			if (d == 2)
+			{
+				tryAddTowerInside(ct, 3);
+			}
+		}
+	}
+	for (const auto &ct : cutTiles)
+	{
+		tryAddTowerInside(ct, 5);
+	}
+
+	nlohmann::json result = nlohmann::json::object();
+	result["wallTiles"] = std::move(wallArr);
+	result["gateTiles"] = std::move(gateArr);
+	result["towerTiles"] = std::move(towerArr);
+	result["cutLength"] = static_cast<int>(cutTiles.size());
+	result["flowCost"] = flowCost;
+	return result;
+}
+
+nlohmann::json wzapi::aiAnalyzeTerritories(WZAPI_PARAMS(std::string propulsionName, int baseX, int baseY))
+{
+	const int player = context.player();
+	SCRIPT_ASSERT_PLAYER(nlohmann::json::object(), context, player);
+	int propulsionIndex = getCompFromName(COMP_PROPULSION, WzString::fromUtf8(propulsionName));
+	SCRIPT_ASSERT(nlohmann::json::object(), context, propulsionIndex > 0, "No such propulsion: %s", propulsionName.c_str());
+	const PROPULSION_TYPE propType = asPropulsionStats[propulsionIndex].propulsionType;
+
+	const int mapW = gameWorld.map.width;
+	const int mapH = gameWorld.map.height;
+	const int totalTiles = mapW * mapH;
+	Vector2i startWalk = findNearestWalkableTile(baseX, baseY, propType, 10);
+
+	constexpr int INF_DIST = 0x3FFFFFFF;
+	std::vector<int> distBase(totalTiles, INF_DIST);
+	std::vector<int> distEnemy(totalTiles, INF_DIST);
+
+	// 1. BFS distance from our base over terrain-passable tiles
+	{
+		std::queue<Vector2i> q;
+		distBase[startWalk.y * mapW + startWalk.x] = 0;
+		q.push(startWalk);
+		static constexpr int dx4[4] = {1, -1, 0, 0};
+		static constexpr int dy4[4] = {0, 0, 1, -1};
+		while (!q.empty())
+		{
+			Vector2i cur = q.front();
+			q.pop();
+			int cd = distBase[cur.y * mapW + cur.x];
+			for (int d = 0; d < 4; ++d)
+			{
+				int nx = cur.x + dx4[d];
+				int ny = cur.y + dy4[d];
+				if (isTerrainPassableForPropulsion(nx, ny, propType) && distBase[ny * mapW + nx] == INF_DIST)
+				{
+					distBase[ny * mapW + nx] = cd + 1;
+					q.push(Vector2i(nx, ny));
+				}
+			}
+		}
+	}
+
+	// 2. Multi-source BFS from HONESTLY scouted/visible enemy structures ONLY (zero fog-of-war cheating)
+	std::vector<Vector2i> enemySeeds;
+	nlohmann::json enemyDefsArr = nlohmann::json::array();
+	nlohmann::json enemyBasesArr = nlohmann::json::array();
+	int64_t knownEnemyDefensePower = 0;
+
+	for (int p = 0; p < MAX_PLAYERS; ++p)
+	{
+		if (p == player || aiCheckAlliances(player, p))
+		{
+			continue;
+		}
+		for (const STRUCTURE *psStruct : gameWorld.objects.structures[p])
+		{
+			if (!psStruct || psStruct->died || psStruct->visible[player] == 0)
+			{
+				continue;
+			}
+			int sx = map_coord(psStruct->pos.x);
+			int sy = map_coord(psStruct->pos.y);
+			Vector2i sw = findNearestWalkableTile(sx, sy, propType, 4);
+			enemySeeds.push_back(sw);
+
+			const auto stype = psStruct->pStructureType->type;
+			if (stype == REF_DEFENSE)
+			{
+				int maxRangeTiles = 7;
+				for (int w = 0; w < psStruct->numWeaps; ++w)
+				{
+					const WEAPON_STATS *psWeap = psStruct->getWeaponStats(w);
+					if (psWeap && (psWeap->surfaceToAir & SHOOT_ON_GROUND))
+					{
+						maxRangeTiles = std::max(maxRangeTiles, proj_GetLongRange(*psWeap, p) / TILE_UNITS);
+					}
+				}
+				knownEnemyDefensePower += static_cast<int64_t>(psStruct->body);
+				enemyDefsArr.push_back({{"x", sx}, {"y", sy}, {"range", maxRangeTiles}, {"player", p}, {"id", static_cast<int>(psStruct->id)}});
+			}
+			else if (stype == REF_FACTORY || stype == REF_HQ || stype == REF_RESEARCH || stype == REF_POWER_GEN || stype == REF_CYBORG_FACTORY)
+			{
+				enemyBasesArr.push_back({{"x", sx}, {"y", sy}, {"player", p}, {"id", static_cast<int>(psStruct->id)}});
+			}
+		}
+	}
+
+	if (!enemySeeds.empty())
+	{
+		std::queue<Vector2i> q;
+		for (const auto &es : enemySeeds)
+		{
+			int idx = es.y * mapW + es.x;
+			if (distEnemy[idx] != 0)
+			{
+				distEnemy[idx] = 0;
+				q.push(es);
+			}
+		}
+		static constexpr int dx4[4] = {1, -1, 0, 0};
+		static constexpr int dy4[4] = {0, 0, 1, -1};
+		while (!q.empty())
+		{
+			Vector2i cur = q.front();
+			q.pop();
+			int cd = distEnemy[cur.y * mapW + cur.x];
+			for (int d = 0; d < 4; ++d)
+			{
+				int nx = cur.x + dx4[d];
+				int ny = cur.y + dy4[d];
+				if (isTerrainPassableForPropulsion(nx, ny, propType) && distEnemy[ny * mapW + nx] == INF_DIST)
+				{
+					distEnemy[ny * mapW + nx] = cd + 1;
+					q.push(Vector2i(nx, ny));
+				}
+			}
+		}
+	}
+
+	// 3. Classify oil resources into owned, safe free, contested free, and scouted enemy oils
+	struct OilEntry
+	{
+		int x;
+		int y;
+		int dBase;
+		int dEnemy;
+	};
+	std::vector<OilEntry> safeOils;
+	std::vector<OilEntry> contestedOils;
+	std::vector<OilEntry> enemyOils;
+	int ownedOilCount = 0;
+
+	for (int p = 0; p < MAX_PLAYERS; ++p)
+	{
+		for (const STRUCTURE *psStruct : gameWorld.objects.structures[p])
+		{
+			if (!psStruct || psStruct->died || psStruct->pStructureType->type != REF_RESOURCE_EXTRACTOR)
+			{
+				continue;
+			}
+			int ox = map_coord(psStruct->pos.x);
+			int oy = map_coord(psStruct->pos.y);
+			if (p == player)
+			{
+				++ownedOilCount;
+			}
+			else if (!aiCheckAlliances(player, p) && psStruct->visible[player] > 0)
+			{
+				Vector2i ow = findNearestWalkableTile(ox, oy, propType, 4);
+				int db = distBase[ow.y * mapW + ow.x];
+				if (db < INF_DIST)
+				{
+					enemyOils.push_back({ox, oy, db, 0});
+				}
+			}
+		}
+	}
+
+	for (const FEATURE *psFeat : gameWorld.objects.features[0])
+	{
+		if (!psFeat || psFeat->died || psFeat->psStats->subType != FEAT_OIL_RESOURCE)
+		{
+			continue;
+		}
+		int ox = map_coord(psFeat->pos.x);
+		int oy = map_coord(psFeat->pos.y);
+		Vector2i ow = findNearestWalkableTile(ox, oy, propType, 4);
+		int db = distBase[ow.y * mapW + ow.x];
+		if (db == INF_DIST)
+		{
+			continue; // unreachable continent for this propulsion
+		}
+		int de = distEnemy[ow.y * mapW + ow.x];
+		bool threatened = (auxTile(gameWorld.map, ox, oy, player) & AUXBITS_THREAT) != 0;
+		if (!threatened && (de == INF_DIST ? db <= (mapW + mapH) / 2 : db + 6 < de))
+		{
+			safeOils.push_back({ox, oy, db, de});
+		}
+		else
+		{
+			contestedOils.push_back({ox, oy, db, de});
+		}
+	}
+
+	auto byBaseDist = [](const OilEntry &a, const OilEntry &b) {
+		return (a.dBase != b.dBase) ? (a.dBase < b.dBase) : ((a.y != b.y) ? (a.y < b.y) : (a.x < b.x));
+	};
+	std::sort(safeOils.begin(), safeOils.end(), byBaseDist);
+	std::sort(contestedOils.begin(), contestedOils.end(), byBaseDist);
+	std::sort(enemyOils.begin(), enemyOils.end(), byBaseDist);
+
+	// 4. Identify narrow border choke points between our territory and neutral/enemy space
+	struct ChokeCandidate
+	{
+		int x;
+		int y;
+		int width;
+		int dBase;
+	};
+	std::vector<ChokeCandidate> chokeCandidates;
+	for (int y = 4; y < mapH - 4; y += 2)
+	{
+		for (int x = 4; x < mapW - 4; x += 2)
+		{
+			int idx = y * mapW + x;
+			int db = distBase[idx];
+			if (db < 14 || db > 52)
+			{
+				continue;
+			}
+			int de = distEnemy[idx];
+			if (de != INF_DIST && db > de + 4)
+			{
+				continue; // already inside enemy territory
+			}
+			// Measure minimum local passage width across 4 axes
+			auto axisSpan = [&](int sx, int sy) {
+				int span = 1;
+				for (int s = 1; s <= 7; ++s)
+				{
+					if (!isTerrainPassableForPropulsion(x + sx * s, y + sy * s, propType)) { break; }
+					++span;
+				}
+				for (int s = 1; s <= 7; ++s)
+				{
+					if (!isTerrainPassableForPropulsion(x - sx * s, y - sy * s, propType)) { break; }
+					++span;
+				}
+				return span;
+			};
+			int minSpan = std::min({axisSpan(1, 0), axisSpan(0, 1), axisSpan(1, 1), axisSpan(1, -1)});
+			if (minSpan <= 9)
+			{
+				chokeCandidates.push_back({x, y, minSpan, db});
+			}
+		}
+	}
+	std::sort(chokeCandidates.begin(), chokeCandidates.end(), [](const ChokeCandidate &a, const ChokeCandidate &b) {
+		if (a.width != b.width) { return a.width < b.width; }
+		return a.dBase < b.dBase;
+	});
+
+	nlohmann::json frontChokesArr = nlohmann::json::array();
+	std::vector<Vector2i> pickedChokes;
+	for (const auto &c : chokeCandidates)
+	{
+		if (pickedChokes.size() >= 4)
+		{
+			break;
+		}
+		bool tooClose = false;
+		for (const auto &pc : pickedChokes)
+		{
+			if (std::max(std::abs(c.x - pc.x), std::abs(c.y - pc.y)) < 14)
+			{
+				tooClose = true;
+				break;
+			}
+		}
+		if (!tooClose)
+		{
+			pickedChokes.emplace_back(c.x, c.y);
+			frontChokesArr.push_back({{"x", c.x}, {"y", c.y}, {"width", c.width}, {"dist", c.dBase}});
+		}
+	}
+
+	// 5. Compute safe Muster rally point behind friendly cover
+	Vector2i musterPt = startWalk;
+	int bestMusterScore = -0x3FFFFFFF;
+	for (int dy = -12; dy <= 12; dy += 2)
+	{
+		for (int dx = -12; dx <= 12; dx += 2)
+		{
+			int mx = startWalk.x + dx;
+			int my = startWalk.y + dy;
+			if (!isTerrainPassableForPropulsion(mx, my, propType) || fpathBlockingTileScrollIgnored(gameWorld.map, mx, my, propType))
+			{
+				continue;
+			}
+			int db = distBase[my * mapW + mx];
+			if (db < 5 || db > 14)
+			{
+				continue;
+			}
+			if (auxTile(gameWorld.map, mx, my, player) & (AUXBITS_DANGER | AUXBITS_THREAT))
+			{
+				continue;
+			}
+			int score = 100 - std::abs(db - 8) * 5;
+			if (distEnemy[my * mapW + mx] < INF_DIST)
+			{
+				// Prefer sheltering slightly on the safe side of our defense perimeter
+				score += std::min(30, distEnemy[my * mapW + mx] / 3);
+			}
+			if (score > bestMusterScore)
+			{
+				bestMusterScore = score;
+				musterPt = Vector2i(mx, my);
+			}
+		}
+	}
+
+	auto toJsonOilArray = [](const std::vector<OilEntry> &vec, size_t maxCount) {
+		nlohmann::json arr = nlohmann::json::array();
+		for (size_t i = 0; i < std::min(vec.size(), maxCount); ++i)
+		{
+			arr.push_back({{"x", vec[i].x}, {"y", vec[i].y}, {"dist", vec[i].dBase}});
+		}
+		return arr;
+	};
+
+	nlohmann::json out = nlohmann::json::object();
+	out["ownedOilCount"] = ownedOilCount;
+	out["safeOils"] = toJsonOilArray(safeOils, 16);
+	out["contestedOils"] = toJsonOilArray(contestedOils, 16);
+	out["enemyOils"] = toJsonOilArray(enemyOils, 16);
+	out["frontChokes"] = std::move(frontChokesArr);
+	out["enemyDefenses"] = std::move(enemyDefsArr);
+	out["enemyBases"] = std::move(enemyBasesArr);
+	out["knownEnemyDefensePower"] = knownEnemyDefensePower;
+	out["musterPoint"] = {{"x", musterPt.x}, {"y", musterPt.y}};
+	return out;
+}
+
+std::vector<scr_position> wzapi::aiFindThreatRoute(WZAPI_PARAMS(std::string propulsionName, int startX, int startY, int goalX, int goalY, optional<int> _threatWeight))
+{
+	std::vector<scr_position> waypoints;
+	const int player = context.player();
+	SCRIPT_ASSERT_PLAYER(waypoints, context, player);
+	int propulsionIndex = getCompFromName(COMP_PROPULSION, WzString::fromUtf8(propulsionName));
+	SCRIPT_ASSERT(waypoints, context, propulsionIndex > 0, "No such propulsion: %s", propulsionName.c_str());
+	const PROPULSION_TYPE propType = asPropulsionStats[propulsionIndex].propulsionType;
+
+	const int threatWeight = std::clamp(_threatWeight.value_or(320), 0, 5000);
+	const int mapW = gameWorld.map.width;
+	const int mapH = gameWorld.map.height;
+	const int totalTiles = mapW * mapH;
+
+	Vector2i sTile = findNearestWalkableTile(startX, startY, propType, 8);
+	Vector2i gTile = findNearestWalkableTile(goalX, goalY, propType, 8);
+	if (sTile == gTile)
+	{
+		waypoints.push_back(scr_position{goalX, goalY});
+		return waypoints;
+	}
+
+	// Build honest threat penalty map strictly from scouted enemy defenses (psStruct->visible[player] > 0)
+	std::vector<int> tilePenalty(totalTiles, 0);
+	if (threatWeight > 0)
+	{
+		for (int p = 0; p < MAX_PLAYERS; ++p)
+		{
+			if (p == player || aiCheckAlliances(player, p))
+			{
+				continue;
+			}
+			for (const STRUCTURE *psStruct : gameWorld.objects.structures[p])
+			{
+				if (!psStruct || psStruct->died || psStruct->visible[player] == 0)
+				{
+					continue;
+				}
+				int maxRangeTiles = 0;
+				for (int w = 0; w < psStruct->numWeaps; ++w)
+				{
+					const WEAPON_STATS *psWeap = psStruct->getWeaponStats(w);
+					if (psWeap && (psWeap->surfaceToAir & SHOOT_ON_GROUND))
+					{
+						maxRangeTiles = std::max(maxRangeTiles, proj_GetLongRange(*psWeap, p) / TILE_UNITS);
+					}
+				}
+				if (maxRangeTiles <= 0)
+				{
+					continue;
+				}
+				int tx = map_coord(psStruct->pos.x);
+				int ty = map_coord(psStruct->pos.y);
+				int r = std::min(maxRangeTiles + 3, 24);
+				int r2 = r * r;
+				int yMin = std::max(1, ty - r);
+				int yMax = std::min(mapH - 2, ty + r);
+				int xMin = std::max(1, tx - r);
+				int xMax = std::min(mapW - 2, tx + r);
+				for (int y = yMin; y <= yMax; ++y)
+				{
+					int dy = y - ty;
+					for (int x = xMin; x <= xMax; ++x)
+					{
+						int dx = x - tx;
+						if (dx * dx + dy * dy <= r2)
+						{
+							// Allow final approach right onto the goal tile itself
+							if (std::max(std::abs(x - gTile.x), std::abs(y - gTile.y)) > 4)
+							{
+								tilePenalty[y * mapW + x] = std::min(10000, tilePenalty[y * mapW + x] + threatWeight);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	struct AStarNode
+	{
+		int f;
+		int idx;
+		bool operator>(const AStarNode &other) const
+		{
+			return (f != other.f) ? (f > other.f) : (idx > other.idx);
+		}
+	};
+
+	auto octileHeuristic = [&](int x, int y) {
+		int dx = std::abs(x - gTile.x);
+		int dy = std::abs(y - gTile.y);
+		return 10 * (dx + dy) - 6 * std::min(dx, dy);
+	};
+
+	constexpr int INF_COST = 0x3FFFFFFF;
+	std::vector<int> gCost(totalTiles, INF_COST);
+	std::vector<int> parent(totalTiles, -1);
+	std::priority_queue<AStarNode, std::vector<AStarNode>, std::greater<AStarNode>> openSet;
+
+	const int startIdx = sTile.y * mapW + sTile.x;
+	const int goalIdx = gTile.y * mapW + gTile.x;
+	gCost[startIdx] = 0;
+	openSet.push({octileHeuristic(sTile.x, sTile.y), startIdx});
+
+	static constexpr int dx8[8] = {1, -1, 0, 0, 1, 1, -1, -1};
+	static constexpr int dy8[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+	static constexpr int stepCost8[8] = {10, 10, 10, 10, 14, 14, 14, 14};
+
+	bool found = false;
+	while (!openSet.empty())
+	{
+		AStarNode cur = openSet.top();
+		openSet.pop();
+		if (cur.idx == goalIdx)
+		{
+			found = true;
+			break;
+		}
+		int cx = cur.idx % mapW;
+		int cy = cur.idx / mapW;
+		int cg = gCost[cur.idx];
+		if (cur.f - octileHeuristic(cx, cy) > cg)
+		{
+			continue;
+		}
+
+		for (int d = 0; d < 8; ++d)
+		{
+			int nx = cx + dx8[d];
+			int ny = cy + dy8[d];
+			if (!isTerrainPassableForPropulsion(nx, ny, propType))
+			{
+				continue;
+			}
+			if (d >= 4)
+			{
+				// Prevent corner-cutting across cliff/water corners
+				if (!isTerrainPassableForPropulsion(cx + dx8[d], cy, propType)
+				    || !isTerrainPassableForPropulsion(cx, cy + dy8[d], propType))
+				{
+					continue;
+				}
+			}
+			int nidx = ny * mapW + nx;
+			int ng = cg + stepCost8[d] + tilePenalty[nidx];
+			if (ng < gCost[nidx])
+			{
+				gCost[nidx] = ng;
+				parent[nidx] = cur.idx;
+				openSet.push({ng + octileHeuristic(nx, ny), nidx});
+			}
+		}
+	}
+
+	if (!found)
+	{
+		waypoints.push_back(scr_position{goalX, goalY});
+		return waypoints;
+	}
+
+	std::vector<Vector2i> revPath;
+	for (int cur = goalIdx; cur != -1 && cur != startIdx; cur = parent[cur])
+	{
+		revPath.emplace_back(cur % mapW, cur / mapW);
+	}
+	std::reverse(revPath.begin(), revPath.end());
+
+	constexpr size_t WAYPOINT_STRIDE = 12;
+	for (size_t i = WAYPOINT_STRIDE; i + 4 < revPath.size(); i += WAYPOINT_STRIDE)
+	{
+		waypoints.push_back(scr_position{revPath[i].x, revPath[i].y});
+	}
+	waypoints.push_back(scr_position{goalX, goalY});
+	return waypoints;
 }

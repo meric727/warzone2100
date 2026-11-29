@@ -63,6 +63,7 @@ enum STRUCTURE_TYPE
 	REF_GATE,
 	REF_LASSAT,
 	REF_FORTRESS,			//added in WZ 4.5.0
+	REF_FUEL_DEPOT,			//vehicle refuelling station (refuels nearby vehicles from player Energy)
 	NUM_DIFF_BUILDINGS,		//need to keep a count of how many types for IMD loading
 };
 

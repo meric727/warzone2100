@@ -1812,6 +1812,17 @@ JSValue convDroid(const DROID *psDroid, JSContext *ctx)
 	}
 	QuickJS_DefinePropertyValue(ctx, value, "weapons", weaponlist, JS_PROP_ENUMERABLE);
 	QuickJS_DefinePropertyValue(ctx, value, "cargoSize", JS_NewInt32(ctx, transporterSpaceRequired(psDroid)), JS_PROP_ENUMERABLE);
+	if (droidUsesFuel(psDroid))
+	{
+		int32_t fuelPct = static_cast<int32_t>((static_cast<uint64_t>(psDroid->fuel) * 100u) / std::max<uint32_t>(1u, psDroid->maxFuel));
+		QuickJS_DefinePropertyValue(ctx, value, "fuel", JS_NewInt32(ctx, fuelPct), JS_PROP_ENUMERABLE);
+		QuickJS_DefinePropertyValue(ctx, value, "maxFuel", JS_NewInt32(ctx, static_cast<int32_t>(psDroid->maxFuel / 1000u)), JS_PROP_ENUMERABLE);
+	}
+	else
+	{
+		QuickJS_DefinePropertyValue(ctx, value, "fuel", JS_NULL, JS_PROP_ENUMERABLE);
+		QuickJS_DefinePropertyValue(ctx, value, "maxFuel", JS_NewInt32(ctx, 0), JS_PROP_ENUMERABLE);
+	}
 	return value;
 }
 
@@ -4104,6 +4115,9 @@ IMPL_JS_FUNC(getMissionType, wzapi::getMissionType)
 IMPL_JS_FUNC(getRevealStatus, wzapi::getRevealStatus)
 IMPL_JS_FUNC(setRevealStatus, wzapi::setRevealStatus)
 IMPL_JS_FUNC(setGameStoryLogPlayerDataValue, wzapi::setGameStoryLogPlayerDataValue)
+IMPL_JS_FUNC(aiPlanBaseRing, wzapi::aiPlanBaseRing)
+IMPL_JS_FUNC(aiAnalyzeTerritories, wzapi::aiAnalyzeTerritories)
+IMPL_JS_FUNC(aiFindThreatRoute, wzapi::aiFindThreatRoute)
 
 // The names of the Upgrades properties, interned: a getter or setter refers to its property's name by its index here
 static std::vector<std::string> &upgradePropertyNames()
@@ -4405,6 +4419,9 @@ bool quickjs_scripting_instance::registerFunctions(const std::string& scriptName
 	JS_REGISTER_FUNC(setExperienceModifier, 2); // WZAPI
 	JS_REGISTER_FUNC(getWeaponInfo, 1); // WZAPI // deprecated!!
 	JS_REGISTER_FUNC(enumCargo, 1); // WZAPI
+	JS_REGISTER_FUNC(aiPlanBaseRing, 3); // WZAPI
+	JS_REGISTER_FUNC(aiAnalyzeTerritories, 3); // WZAPI
+	JS_REGISTER_FUNC2(aiFindThreatRoute, 5, 6); // WZAPI
 
 	// Functions that operate on the current player only
 	JS_REGISTER_FUNC(centreView, 2); // WZAPI

@@ -2941,6 +2941,13 @@ DroidOrder chooseOrderObj(DROID *psDroid, BASE_OBJECT *psObj, bool altOrder)
 			{
 				order = DroidOrder(DORDER_RTR_SPECIFIED, psObj);
 			}
+			else if (psStruct->pStructureType->type == REF_FUEL_DEPOT &&
+			         psStruct->status == SS_BUILT &&
+			         !psDroid->isVtol() &&
+			         droidUsesFuel(psDroid))
+			{
+				order = DroidOrder(DORDER_GUARD, psObj);
+			}
 			else if (electronicDroid(psDroid) &&
 			         //psStruct->resistance < (SDWORD)(psStruct->pStructureType->resistance))
 			         psStruct->resistance < (SDWORD)structureResistance(psStruct->

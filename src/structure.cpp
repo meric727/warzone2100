@@ -466,6 +466,7 @@ static const StringToEnum<STRUCTURE_TYPE> map_STRUCTURE_TYPE[] =
 	{ "GATE",               REF_GATE                },
 	{ "LASSAT",             REF_LASSAT              },
 	{ "FORTRESS",           REF_FORTRESS            },
+	{ "FUEL DEPOT",         REF_FUEL_DEPOT          },
 };
 
 static const StringToEnum<STRUCT_STRENGTH> map_STRUCT_STRENGTH[] =
@@ -3201,6 +3202,54 @@ void aiUpdateRepairStation(STRUCTURE &station)
 	aiUpdateRepair_handleState(station);
 }
 
+// Fuel Depot: one nozzle, like a VTOL rearm pad serves one VTOL at a time.
+// Every tick it picks the emptiest stationary friendly vehicle parked within range
+// and pumps fuel into it at the same weight-based rate a rearm pad reloads ammo.
+// The fuel is paid for from the vehicle owner's Energy (Power).
+static void aiUpdateFuelDepot(STRUCTURE *psStructure, GameWorld& world)
+{
+	const int32_t rangeSq = FUEL_DEPOT_RANGE * FUEL_DEPOT_RANGE;
+	DROID *psBest = nullptr;
+	uint64_t bestRatio = 0;
+
+	for (int player = 0; player < MAX_PLAYERS; ++player)
+	{
+		if (player != psStructure->player && !aiCheckAlliances(player, psStructure->player))
+		{
+			continue;
+		}
+		for (DROID *psCurr : world.objects.droids[player])
+		{
+			if (psCurr->died || !droidUsesFuel(psCurr) || psCurr->fuel >= psCurr->maxFuel)
+			{
+				continue;
+			}
+			if (psCurr->sMove.Status != MOVEINACTIVE || psCurr->flags.test(OBJECT_FLAG_UNSELECTABLE))
+			{
+				continue;
+			}
+			const int32_t dx = psCurr->pos.x - psStructure->pos.x;
+			const int32_t dy = psCurr->pos.y - psStructure->pos.y;
+			if (dx * dx + dy * dy > rangeSq)
+			{
+				continue;
+			}
+			// Lower ratio = emptier tank; ties are broken by list order, which is synchronised.
+			const uint64_t ratio = static_cast<uint64_t>(psCurr->fuel) * 1000u / std::max<uint32_t>(1u, psCurr->maxFuel);
+			if (psBest == nullptr || ratio < bestRatio)
+			{
+				psBest = psCurr;
+				bestRatio = ratio;
+			}
+		}
+	}
+
+	if (psBest != nullptr)
+	{
+		droidRefuelWithPower(psBest, droidFuelRefillStep(psBest, static_cast<uint32_t>(std::max(0, getBuildingRearmPoints(psStructure)))));
+	}
+}
+
 static void aiUpdateStructure(STRUCTURE *psStructure, GameWorld& world)
 {
 	UDWORD structureMode = 0;
@@ -3379,6 +3428,16 @@ static void aiUpdateStructure(STRUCTURE *psStructure, GameWorld& world)
 			psChosenObj = psStructure->psTarget[0];
 		}
 	}
+	//fuel depots refuel nearby stationary vehicles (they have no functionality block)
+	if (psStructure->pStructureType->type == REF_FUEL_DEPOT)
+	{
+		if (psStructure->status == SS_BUILT)
+		{
+			aiUpdateFuelDepot(psStructure, world);
+		}
+		return;
+	}
+
 	//only interested if the Structure "does" something!
 	if (psStructure->pFunctionality == nullptr)
 	{
@@ -4496,6 +4555,7 @@ bool validLocation(GameWorld& world, BASE_STATS *psStats, Vector2i pos, uint16_t
 		case REF_SAT_UPLINK:
 		case REF_LASSAT:
 		case REF_FORTRESS:
+		case REF_FUEL_DEPOT:
 			{
 				/*need to check each tile the structure will sit on is not water*/
 				for (int j = 0; j < b.size.y; ++j)

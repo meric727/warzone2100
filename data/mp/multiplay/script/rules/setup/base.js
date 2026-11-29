@@ -32,18 +32,21 @@ function removeBaseStructures(player)
 
 function shouldRemoveBaseStructure(stattype, player)
 {
-	if (baseType === CAMP_CLEAN && playerData[player].difficulty !== INSANE)
+	const isInsaneCheatAllowed = playerData[player].difficulty === INSANE
+		&& (!playerData[player].scriptName || playerData[player].scriptName !== "ageofai.js");
+
+	if (baseType === CAMP_CLEAN && !isInsaneCheatAllowed)
 	{
 		return true; // remove everything
 	}
-	else if (baseType === CAMP_CLEAN && playerData[player].difficulty === INSANE)
+	else if (baseType === CAMP_CLEAN && isInsaneCheatAllowed)
 	{
 		return stattype !== WALL
 			&& stattype !== DEFENSE
 			&& stattype !== GATE
 			&& stattype !== RESOURCE_EXTRACTOR;
 	}
-	else if (baseType === CAMP_BASE && playerData[player].difficulty !== INSANE)
+	else if (baseType === CAMP_BASE && !isInsaneCheatAllowed)
 	{
 		return stattype === WALL
 			|| stattype === DEFENSE
@@ -51,7 +54,7 @@ function shouldRemoveBaseStructure(stattype, player)
 			|| stattype === CYBORG_FACTORY
 			|| stattype === COMMAND_CONTROL;
 	}
-	else if (baseType === CAMP_BASE && playerData[player].difficulty === INSANE)
+	else if (baseType === CAMP_BASE && isInsaneCheatAllowed)
 	{
 		return stattype === CYBORG_FACTORY
 			|| stattype === COMMAND_CONTROL;

@@ -136,6 +136,19 @@ void droidUpdateShields(DROID *psDroid);
 /* Get droid maximum shield points */
 UDWORD droidGetMaxShieldPoints(const DROID *psDroid);
 
+static constexpr uint32_t WZ_MILLIFUEL_PER_POWER = 10000; ///< 1 Energy (Power) = 10.0 L (10,000 millifuel)
+static constexpr int32_t FUEL_DEPOT_RANGE = 320;           ///< Vehicles parked within 2.5 tiles of a Fuel Depot get refuelled
+static constexpr uint32_t FUEL_LOW_PERCENT = 20;           ///< Idle vehicles below this fuel level drive to the nearest Fuel Depot
+
+uint32_t calcDroidMaxFuel(const DROID *psDroid);
+bool droidUsesFuel(const DROID *psDroid);
+void droidUpdateFuel(DROID *psDroid);
+bool droidRefuelWithPower(DROID *psDroid, uint32_t maxMillifuelStep);
+/// Millifuel added this tick at a station with the given rearm points (same weight-based rate as VTOL rearming)
+uint32_t droidFuelRefillStep(const DROID *psDroid, uint32_t rearmPoints);
+/// Nearest built Fuel Depot of the droid's owner, or nullptr
+STRUCTURE *droidFindNearestFuelDepot(const DROID *psDroid);
+
 /* Set up a droid to build a structure - returns true if successful */
 enum DroidStartBuild {DroidStartBuildFailed, DroidStartBuildSuccess, DroidStartBuildPending};
 DroidStartBuild droidStartBuild(DROID *psDroid);

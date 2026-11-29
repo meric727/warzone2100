@@ -1,0 +1,11 @@
+{
+	"AI": {
+		"js": "ageofai.js",
+		"name": "Age of AI",
+		"tip": "Non-cheating territory & choke-point tactician (Dinic min-cut walls, Muster & Counter-Siege)",
+		"easy_tip": "Plays at relaxed pace with 25% reduced oil income\nNever cheats fog-of-war or builds unfairly",
+		"medium_tip": "100% fair play: identical economy and visibility to human players\nUses Voronoi territory control, Muster, and Counter-Siege",
+		"hard_tip": "100% fair play (no power cheats): aggressive multi-front territory expansion, Dinic choke-point defenses, and flank routing",
+		"insane_tip": "100% fair play (no power or free-base cheats): maximum-tempo scouting, choke-point fortification, Muster waves, and Counter-Siege strikes"
+	}
+}

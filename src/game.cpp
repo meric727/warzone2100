@@ -6016,6 +6016,9 @@ static bool loadSaveDroid(const char *pFileName, GameWorld& world, PerPlayerDroi
 		psDroid->shieldPoints = ini.value("shieldPoints", -1).toInt();
 		psDroid->shieldRegenTime = ini.value("shieldRegenTime", 0).toUInt();
 		psDroid->shieldInterruptRegenTime = ini.value("shieldInterruptRegenTime", 0).toUInt();
+		psDroid->maxFuel = ini.value("maxFuel", psDroid->maxFuel).toUInt();
+		psDroid->fuel = std::min<uint32_t>(psDroid->maxFuel, ini.value("fuel", psDroid->maxFuel).toUInt());
+		psDroid->fuelPowerCredit = ini.value("fuelPowerCredit", 0).toUInt();
 		psDroid->kills = ini.value("kills", 0).toInt();
 		psDroid->secondaryOrder = ini.value("secondaryOrder", psDroid->secondaryOrder).toInt();
 		psDroid->secondaryOrderPending = psDroid->secondaryOrder;
@@ -6243,6 +6246,9 @@ static nlohmann::json writeDroid(const DROID *psCurr, bool onMission, int &count
 	nlohmann::json droidObj = nlohmann::json::object();
 	droidObj["name"] = psCurr->aName;
 	droidObj["originalBody"] = psCurr->originalBody;
+	droidObj["maxFuel"] = psCurr->maxFuel;
+	droidObj["fuel"] = psCurr->fuel;
+	droidObj["fuelPowerCredit"] = psCurr->fuelPowerCredit;
 	// write common BASE_OBJECT info
 	writeSaveObjectJSON(droidObj, psCurr);
 

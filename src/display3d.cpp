@@ -449,7 +449,8 @@ public:
 				if (bDrawAll ||
 					eitherSelected(psDroid) ||
 					(bMouseOverOwnDroid && psDroid == (DROID *) psClickedOn) ||
-					droidUnderRepair(psDroid)
+					droidUnderRepair(psDroid) ||
+					(droidUsesFuel(psDroid) && static_cast<uint64_t>(psDroid->fuel) * 100u < static_cast<uint64_t>(psDroid->maxFuel) * 25u)
 					)
 				{
 					queueDroidPowerBarsRects(psDroid, psDroid->selected, batchedMultiRectRenderer, 0);
@@ -3266,7 +3267,7 @@ static void queueWeaponReloadBarRects(BASE_OBJECT *psObj, WEAPON *psWeap, int we
 		scrX = psObj->sDisplay.screenX;
 		scrY = psObj->sDisplay.screenY;
 		scrR = psObj->sDisplay.screenR;
-		scrY += scrR + 2;
+		scrY += scrR + (droidUsesFuel(psDroid) ? 6 : 2);
 
 		if (weapon_slot != 0) // only rendering resistance in the first slot
 		{
@@ -3300,7 +3301,7 @@ static void queueWeaponReloadBarRects(BASE_OBJECT *psObj, WEAPON *psWeap, int we
 		switch (psObj->type)
 		{
 		case OBJ_DROID:
-			scrY += scrR + 2;
+			scrY += scrR + (droidUsesFuel((const DROID *)psObj) ? 6 : 2);
 			break;
 		case OBJ_STRUCTURE:
 			psStruct = (STRUCTURE *)psObj;
@@ -3594,6 +3595,17 @@ static void queueDroidPowerBarsRects(DROID *psDroid, bool drawBox, BatchedMultiR
 	batchedMultiRectRenderer.addRect(PIERECT_DrawRequest(psDroid->sDisplay.screenX - psDroid->sDisplay.screenR - 1, psDroid->sDisplay.screenY + psDroid->sDisplay.screenR + 2, psDroid->sDisplay.screenX + psDroid->sDisplay.screenR + 1, psDroid->sDisplay.screenY + psDroid->sDisplay.screenR + 6, WZCOL_RELOAD_BACKGROUND), rectGroup);
 	batchedMultiRectRenderer.addRect(PIERECT_DrawRequest(psDroid->sDisplay.screenX - psDroid->sDisplay.screenR, psDroid->sDisplay.screenY + psDroid->sDisplay.screenR + 3, psDroid->sDisplay.screenX - psDroid->sDisplay.screenR + damage, psDroid->sDisplay.screenY + psDroid->sDisplay.screenR + 4, powerCol), rectGroup);
 	batchedMultiRectRenderer.addRect(PIERECT_DrawRequest(psDroid->sDisplay.screenX - psDroid->sDisplay.screenR, psDroid->sDisplay.screenY + psDroid->sDisplay.screenR + 4, psDroid->sDisplay.screenX - psDroid->sDisplay.screenR + damage, psDroid->sDisplay.screenY + psDroid->sDisplay.screenR + 5, powerColShadow), rectGroup);
+	if (droidUsesFuel(psDroid))
+	{
+		UDWORD fuelWidth = static_cast<UDWORD>(static_cast<uint64_t>(psDroid->fuel) * static_cast<uint64_t>(2 * psDroid->sDisplay.screenR) / std::max<uint32_t>(1u, psDroid->maxFuel));
+		if (fuelWidth > 2 * psDroid->sDisplay.screenR)
+		{
+			fuelWidth = 2 * psDroid->sDisplay.screenR;
+		}
+		batchedMultiRectRenderer.addRect(PIERECT_DrawRequest(psDroid->sDisplay.screenX - psDroid->sDisplay.screenR - 1, psDroid->sDisplay.screenY + psDroid->sDisplay.screenR + 6, psDroid->sDisplay.screenX + psDroid->sDisplay.screenR + 1, psDroid->sDisplay.screenY + psDroid->sDisplay.screenR + 10, WZCOL_RELOAD_BACKGROUND), rectGroup);
+		batchedMultiRectRenderer.addRect(PIERECT_DrawRequest(psDroid->sDisplay.screenX - psDroid->sDisplay.screenR, psDroid->sDisplay.screenY + psDroid->sDisplay.screenR + 7, psDroid->sDisplay.screenX - psDroid->sDisplay.screenR + fuelWidth, psDroid->sDisplay.screenY + psDroid->sDisplay.screenR + 8, WZCOL_LBLUE), rectGroup);
+		batchedMultiRectRenderer.addRect(PIERECT_DrawRequest(psDroid->sDisplay.screenX - psDroid->sDisplay.screenR, psDroid->sDisplay.screenY + psDroid->sDisplay.screenR + 8, psDroid->sDisplay.screenX - psDroid->sDisplay.screenR + fuelWidth, psDroid->sDisplay.screenY + psDroid->sDisplay.screenR + 9, WZCOL_DBLUE), rectGroup);
+	}
 	batchedMultiRectRenderer.addRect(PIERECT_DrawRequest(
 		psDroid->sDisplay.screenX - psDroid->sDisplay.screenR - 3,
 		psDroid->sDisplay.screenY + psDroid->sDisplay.screenR,
@@ -3687,6 +3699,17 @@ static void queueDroidEnemyHealthBarsRects(DROID *psDroid, BatchedMultiRectRende
 		batchedMultiRectRenderer.addRect(PIERECT_DrawRequest(scrX - scrR - 1, scrY + scrR + 2, scrX + scrR + 1, scrY + scrR + 6, WZCOL_RELOAD_BACKGROUND), rectGroup);
 		batchedMultiRectRenderer.addRect(PIERECT_DrawRequest(scrX - scrR, scrY + scrR + 3, scrX - scrR + damage, scrY + scrR + 4, powerCol), rectGroup);
 		batchedMultiRectRenderer.addRect(PIERECT_DrawRequest(scrX - scrR, scrY + scrR + 4, scrX - scrR + damage, scrY + scrR + 5, powerColShadow), rectGroup);
+		if (droidUsesFuel(psDroid))
+		{
+			UDWORD fuelWidth = static_cast<UDWORD>(static_cast<uint64_t>(psDroid->fuel) * static_cast<uint64_t>(2 * scrR) / std::max<uint32_t>(1u, psDroid->maxFuel));
+			if (fuelWidth > 2 * scrR)
+			{
+				fuelWidth = 2 * scrR;
+			}
+			batchedMultiRectRenderer.addRect(PIERECT_DrawRequest(scrX - scrR - 1, scrY + scrR + 6, scrX + scrR + 1, scrY + scrR + 10, WZCOL_RELOAD_BACKGROUND), rectGroup);
+			batchedMultiRectRenderer.addRect(PIERECT_DrawRequest(scrX - scrR, scrY + scrR + 7, scrX - scrR + fuelWidth, scrY + scrR + 8, WZCOL_LBLUE), rectGroup);
+			batchedMultiRectRenderer.addRect(PIERECT_DrawRequest(scrX - scrR, scrY + scrR + 8, scrX - scrR + fuelWidth, scrY + scrR + 9, WZCOL_DBLUE), rectGroup);
+		}
 	}
 }
 

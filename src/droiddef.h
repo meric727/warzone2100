@@ -207,6 +207,10 @@ struct DROID : public BASE_OBJECT
 	int32_t			visOriginBand = INT32_MIN;
 	/* repair data */
 	uint16_t		underRepair;					///< Number of other droids / structures currently repairing this unit (does not include self-repair tech)
+	/* vehicle fuel data (millifuel units: 1000 = 1.0 L; 1 Power = 10,000 millifuel) */
+	uint32_t		fuel = 0;						///< Current fuel remaining in millifuel units
+	uint32_t		maxFuel = 0;					///< Maximum fuel capacity in millifuel units (0 for non-vehicle legged units)
+	uint32_t		fuelPowerCredit = 0;			///< Sub-1-Power millifuel credit when refueling from player Energy (Power)
 };
 
 #endif // __INCLUDED_DROIDDEF_H__
