@@ -1347,9 +1347,9 @@ void droidUpdateFuel(DROID *psDroid)
 		STRUCTURE *psDepot = droidFindNearestFuelDepot(psDroid);
 		if (psDepot != nullptr)
 		{
-			const int64_t dx = psDepot->pos.x - psDroid->pos.x;
-			const int64_t dy = psDepot->pos.y - psDroid->pos.y;
-			if (dx * dx + dy * dy > static_cast<int64_t>(FUEL_DEPOT_RANGE) * FUEL_DEPOT_RANGE)
+			const int64_t depotDx = psDepot->pos.x - psDroid->pos.x;
+			const int64_t depotDy = psDepot->pos.y - psDroid->pos.y;
+			if (depotDx * depotDx + depotDy * depotDy > static_cast<int64_t>(FUEL_DEPOT_RANGE) * FUEL_DEPOT_RANGE)
 			{
 				orderDroidObj(psDroid, DORDER_GUARD, psDepot, ModeImmediate);
 			}
