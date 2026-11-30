@@ -576,7 +576,8 @@ void formAlliance(uint8_t p1, uint8_t p2, bool prop, bool allowAudio, bool allow
 	triggerEventAllianceAccepted(p1, p2);
 	alliances[p1][p2] = ALLIANCE_FORMED;
 	alliances[p2][p1] = ALLIANCE_FORMED;
-	if (bMultiPlayer && alliancesSharedVision(game.alliance))	// this is for shared vision only
+	const bool involvesScav = (static_cast<int>(p1) == scavengerSlot() || static_cast<int>(p2) == scavengerSlot());
+	if (bMultiPlayer && alliancesSharedVision(game.alliance) && !involvesScav)	// this is for shared vision only
 	{
 		alliancebits[p1] |= 1 << p2;
 		alliancebits[p2] |= 1 << p1;
@@ -587,8 +588,8 @@ void formAlliance(uint8_t p1, uint8_t p2, bool prop, bool allowAudio, bool allow
 		audio_QueueTrack(ID_ALLIANCE_ACC);
 	}
 
-	// Not campaign and alliances are transitive
-	if (bMultiPlayer && alliancesSharedVision(game.alliance))
+	// Not campaign and alliances are transitive (never share scavenger global vision)
+	if (bMultiPlayer && alliancesSharedVision(game.alliance) && !involvesScav)
 	{
 		giftRadar(p1, p2, false);
 		giftRadar(p2, p1, false);
@@ -597,7 +598,7 @@ void formAlliance(uint8_t p1, uint8_t p2, bool prop, bool allowAudio, bool allow
 	// Clear out any attacking orders
 	for (DROID* psDroid : gameWorld.objects.droids[p1])	// from -> to
 	{
-		if (psDroid->order.type == DORDER_ATTACK
+		if ((psDroid->order.type == DORDER_ATTACK || psDroid->order.type == DORDER_SCOUT)
 		    && psDroid->order.psObj
 		    && psDroid->order.psObj->player == p2)
 		{
@@ -606,7 +607,7 @@ void formAlliance(uint8_t p1, uint8_t p2, bool prop, bool allowAudio, bool allow
 	}
 	for (DROID* psDroid : gameWorld.objects.droids[p2])	// to -> from
 	{
-		if (psDroid->order.type == DORDER_ATTACK
+		if ((psDroid->order.type == DORDER_ATTACK || psDroid->order.type == DORDER_SCOUT)
 		    && psDroid->order.psObj
 		    && psDroid->order.psObj->player == p1)
 		{
@@ -683,15 +684,227 @@ bool allianceInvolvesSpectator(uint8_t p1, uint8_t p2)
 	return isSpectator(p1) || isSpectator(p2);
 }
 
+static constexpr uint32_t SCAVENGER_TRUCE_DURATION_MS = 10u * 60u * GAME_TICKS_PER_SEC; // 10 minutes
+static uint32_t s_scavengerTruceEndTime[MAX_PLAYERS] = {0};
+
+void clearScavengerTruces()
+{
+	for (unsigned i = 0; i < MAX_PLAYERS; ++i)
+	{
+		s_scavengerTruceEndTime[i] = 0;
+	}
+}
+
+uint32_t getScavengerTruceEndTime(unsigned player)
+{
+	if (player >= MAX_PLAYERS)
+	{
+		return 0;
+	}
+	return s_scavengerTruceEndTime[player];
+}
+
+void setScavengerTruceEndTime(unsigned player, uint32_t endTime)
+{
+	if (player < MAX_PLAYERS)
+	{
+		s_scavengerTruceEndTime[player] = endTime;
+	}
+}
+
+uint32_t getScavengerTruceRemainingMs(unsigned player)
+{
+	const int scav = scavengerPlayer();
+	if (player >= MAX_PLAYERS || scav < 0 || alliances[player][scav] != ALLIANCE_FORMED)
+	{
+		return 0;
+	}
+	if (s_scavengerTruceEndTime[player] <= gameTime)
+	{
+		return 0;
+	}
+	return s_scavengerTruceEndTime[player] - gameTime;
+}
+
+// Upfront cost = exact Energy produced by 2 Oil Derricks over 10 minutes (600 s)
+int32_t calcScavengerTruceCost(unsigned player)
+{
+	if (player >= MAX_PLAYERS)
+	{
+		return 660;
+	}
+	int32_t genPowerPts = 55; // Standard A0PowerGenerator powerPoints
+	for (unsigned i = 0; i < numStructureStats; ++i)
+	{
+		if (asStructureStats[i].type == REF_POWER_GEN && asStructureStats[i].id == "A0PowerGenerator")
+		{
+			genPowerPts = std::max<int32_t>(1, asStructureStats[i].base.power);
+			break;
+		}
+	}
+	const int32_t modifier = std::max<int32_t>(10, getPlayerPowerState(player).powerModifier);
+	// 2 derricks * 600 seconds * 1 EXTRACT_POINT/s * (genPowerPts / 100) * (modifier / 100)
+	const int64_t totalCost = (2LL * 600LL * genPowerPts * modifier) / 10000LL;
+	return static_cast<int32_t>(std::max<int64_t>(100, totalCost));
+}
+
+static void broadcastScavengerTruceChat(uint8_t player, const char *msgBody)
+{
+	auto msg = NetworkTextMessage(player, msgBody);
+	printInGameTextMessage(msg);
+}
+
+static void applyScavengerTrucePurchase(uint8_t from, bool allowAudio)
+{
+	const int scav = scavengerPlayer();
+	if (scav < 0 || from >= MAX_PLAYERS || static_cast<int>(from) == scav)
+	{
+		return;
+	}
+	if (alliances[from][scav] == ALLIANCE_FORMED && s_scavengerTruceEndTime[from] > gameTime)
+	{
+		return;
+	}
+	const int32_t cost = calcScavengerTruceCost(from);
+	if (getPower(from) < cost)
+	{
+		if (from == selectedPlayer)
+		{
+			CONPRINTF(_("Need %d Energy for a 10:00 Scavenger Truce (you have %d)"), cost, getPower(from));
+			audio_PlayBuildFailedOnce();
+		}
+		return;
+	}
+
+	usePower(from, static_cast<uint32_t>(cost));
+	s_scavengerTruceEndTime[from] = gameTime + SCAVENGER_TRUCE_DURATION_MS;
+	formAlliance(from, static_cast<uint8_t>(scav), false, allowAudio, false);
+
+	char chatBuf[MAX_CONSOLE_STRING_LENGTH];
+	ssprintf(chatBuf, _("[SCAVENGER TRUCE] %s paid %d Energy (2 Derricks x 10m) for a 10:00 ceasefire with Scavengers!"),
+	         getPlayerName(from), cost);
+	broadcastScavengerTruceChat(from, chatBuf);
+}
+
+static void applyScavengerTruceCancel(uint8_t from, bool expired, bool allowAudio)
+{
+	const int scav = scavengerPlayer();
+	if (scav < 0 || from >= MAX_PLAYERS)
+	{
+		return;
+	}
+	const bool wasAllied = (alliances[from][scav] == ALLIANCE_FORMED);
+	s_scavengerTruceEndTime[from] = 0;
+	if (wasAllied)
+	{
+		breakAlliance(from, static_cast<uint8_t>(scav), false, allowAudio);
+		char chatBuf[MAX_CONSOLE_STRING_LENGTH];
+		if (expired)
+		{
+			ssprintf(chatBuf, _("[SCAVENGER TRUCE ENDED] %s's 10:00 truce with Scavengers has expired — Scavengers are hostile again!"),
+			         getPlayerName(from));
+		}
+		else
+		{
+			ssprintf(chatBuf, _("[SCAVENGER TRUCE BROKEN] %s ended their truce with Scavengers early!"),
+			         getPlayerName(from));
+		}
+		broadcastScavengerTruceChat(from, chatBuf);
+	}
+}
+
+bool requestScavengerTruce(uint8_t player, bool prop)
+{
+	const int scav = scavengerPlayer();
+	if (scav < 0 || player >= MAX_PLAYERS || static_cast<int>(player) == scav || allianceInvolvesSpectator(player, static_cast<uint8_t>(scav)))
+	{
+		return false;
+	}
+	if (alliances[player][scav] == ALLIANCE_FORMED && s_scavengerTruceEndTime[player] > gameTime)
+	{
+		return false;
+	}
+	const int32_t cost = calcScavengerTruceCost(player);
+	if (getPower(player) < cost)
+	{
+		if (player == selectedPlayer)
+		{
+			CONPRINTF(_("Need %d Energy for a 10:00 Scavenger Truce (you have %d)"), cost, getPower(player));
+			audio_PlayBuildFailedOnce();
+		}
+		return false;
+	}
+	if (prop && bMultiMessages)
+	{
+		sendAlliance(player, static_cast<uint8_t>(scav), ALLIANCE_REQUESTED, cost);
+		return true;
+	}
+	applyScavengerTrucePurchase(player, true);
+	return true;
+}
+
+bool cancelScavengerTruce(uint8_t player, bool prop)
+{
+	const int scav = scavengerPlayer();
+	if (scav < 0 || player >= MAX_PLAYERS || alliances[player][scav] != ALLIANCE_FORMED)
+	{
+		return false;
+	}
+	if (prop && bMultiMessages)
+	{
+		sendAlliance(player, static_cast<uint8_t>(scav), ALLIANCE_BROKEN, 0);
+		return true;
+	}
+	applyScavengerTruceCancel(player, false, true);
+	return true;
+}
+
+void updateScavengerTruces()
+{
+	const int scav = scavengerPlayer();
+	if (scav < 0)
+	{
+		return;
+	}
+	for (uint8_t p = 0; p < MAX_PLAYERS; ++p)
+	{
+		if (static_cast<int>(p) == scav)
+		{
+			continue;
+		}
+		if (s_scavengerTruceEndTime[p] > 0 && gameTime >= s_scavengerTruceEndTime[p])
+		{
+			applyScavengerTruceCancel(p, true, true);
+		}
+	}
+}
+
 static bool validAllianceChange(uint8_t from, uint8_t to, uint8_t state)
 {
-	return from < MAX_PLAYERS && to < MAX_PLAYERS && from != to && !alliancesFixed(game.alliance)
+	if (from >= MAX_PLAYERS || to >= MAX_PLAYERS || from == to)
+	{
+		return false;
+	}
+	// Paid Scavenger Truce is allowed in any Skirmish/MP mode where Scavengers exist
+	if (scavengerPlayer() >= 0 && static_cast<int>(to) == scavengerPlayer())
+	{
+		return (state == ALLIANCE_REQUESTED || state == ALLIANCE_BROKEN);
+	}
+	return !alliancesFixed(game.alliance)
 		&& (state == ALLIANCE_REQUESTED || state == ALLIANCE_FORMED || state == ALLIANCE_BROKEN);
 }
 
 // Whether a valid alliance change still applies, which it may no longer do by the time it is processed
 static bool allianceChangeApplies(uint8_t from, uint8_t to, uint8_t state)
 {
+	if (scavengerPlayer() >= 0 && static_cast<int>(to) == scavengerPlayer())
+	{
+		if (allianceInvolvesSpectator(from, to))
+		{
+			return false;
+		}
+		return (state == ALLIANCE_REQUESTED) ? (alliances[from][to] != ALLIANCE_FORMED) : (alliances[from][to] == ALLIANCE_FORMED);
+	}
 	switch (state)
 	{
 	case ALLIANCE_REQUESTED:
@@ -730,6 +943,19 @@ bool recvAlliance(NETQUEUE queue, bool allowAudio)
 	{
 		syncDebug("Alliance change %d %d %d from %d no longer applies", (int)from, (int)to, (int)state, (int)queue.index);
 		return false;
+	}
+
+	if (scavengerPlayer() >= 0 && static_cast<int>(to) == scavengerPlayer())
+	{
+		if (state == ALLIANCE_REQUESTED)
+		{
+			applyScavengerTrucePurchase(from, allowAudio);
+		}
+		else if (state == ALLIANCE_BROKEN)
+		{
+			applyScavengerTruceCancel(from, false, allowAudio);
+		}
+		return true;
 	}
 
 	switch (state)
@@ -896,6 +1122,7 @@ bool pickupArtefact(int toPlayer, int fromPlayer)
 void createTeamAlliances()
 {
 	debug(LOG_WZ, "Creating teams");
+	clearScavengerTruces();
 
 	for (unsigned i = 0; i < MAX_PLAYERS; i++)
 	{

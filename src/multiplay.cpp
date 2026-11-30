@@ -1888,7 +1888,7 @@ static bool recvResearch(NETQUEUE queue)
 	{
 		for (i = 0; i < MAX_PLAYERS; i++)
 		{
-			if (alliances[i][player] == ALLIANCE_FORMED)
+			if (alliances[i][player] == ALLIANCE_FORMED && static_cast<int>(i) != scavengerSlot() && static_cast<int>(player) != scavengerSlot())
 			{
 				pPlayerRes = &asPlayerResList[i][index];
 

@@ -32,6 +32,15 @@ bool recvAlliance(NETQUEUE queue, bool allowAudio);                  // Was decl
 bool allianceInvolvesSpectator(uint8_t p1, uint8_t p2);
 void createTeamAlliances();
 
+int32_t calcScavengerTruceCost(unsigned player);
+uint32_t getScavengerTruceRemainingMs(unsigned player);
+uint32_t getScavengerTruceEndTime(unsigned player);
+void setScavengerTruceEndTime(unsigned player, uint32_t endTime);
+void clearScavengerTruces();
+bool requestScavengerTruce(uint8_t player, bool prop = true);
+bool cancelScavengerTruce(uint8_t player, bool prop = true);
+void updateScavengerTruces();
+
 bool sendGift(uint8_t type, uint8_t to);
 bool recvGift(NETQUEUE queue);
 

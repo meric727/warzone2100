@@ -1965,19 +1965,27 @@ void AddDerrickBurningMessage()
 
 static void printDroidClickInfo(DROID *psDroid)
 {
+	char fuelInfo[64] = "";
+	if (droidUsesFuel(psDroid))
+	{
+		const uint32_t curL = (psDroid->fuel + 500u) / 1000u;
+		const uint32_t maxL = std::max<uint32_t>(1u, psDroid->maxFuel / 1000u);
+		const uint32_t pct = static_cast<uint32_t>((static_cast<uint64_t>(psDroid->fuel) * 100u) / std::max<uint32_t>(1u, psDroid->maxFuel));
+		ssprintf(fuelInfo, _(" - Fuel %u/%u L (%u%%)"), curL, maxL, pct);
+	}
 	const DebugInputManager& dbgInputManager = gInputManager.debugManager();
 	if (dbgInputManager.debugMappingsAllowed()) // cheating on, so output debug info
 	{
-		console("%s - Hitpoints %d/%d - ID %d - experience %f, %s - order %s - action %s - sensor range %d - ECM %u - pitch %.0f - frust %u - kills %" PRIu32,
-		        droidGetName(psDroid), psDroid->body, psDroid->originalBody, psDroid->id,
+		console("%s - Hitpoints %d/%d%s - ID %d - experience %f, %s - order %s - action %s - sensor range %d - ECM %u - pitch %.0f - frust %u - kills %" PRIu32,
+		        droidGetName(psDroid), psDroid->body, psDroid->originalBody, fuelInfo, psDroid->id,
 		        psDroid->experience / 65536.f, getDroidLevelName(psDroid), getDroidOrderName(psDroid->order.type), getDroidActionName(psDroid->action),
 		        droidSensorRange(psDroid), objJammerPower(psDroid), UNDEG(psDroid->rot.pitch), psDroid->lastFrustratedTime, psDroid->kills);
 		FeedbackOrderGiven();
 	}
 	else if (!psDroid->selected)
 	{
-		console(_("%s - Hitpoints %d/%d - Experience %.1f, %s, Kills %d"), droidGetName(psDroid), psDroid->body, psDroid->originalBody,
-		        psDroid->experience / 65536.f, _(getDroidLevelName(psDroid)), psDroid->kills);
+		console(_("%s - Hitpoints %d/%d%s - Experience %.1f, %s, Kills %d"), droidGetName(psDroid), psDroid->body, psDroid->originalBody,
+		        fuelInfo, psDroid->experience / 65536.f, _(getDroidLevelName(psDroid)), psDroid->kills);
 		FeedbackOrderGiven();
 	}
 	clearSelection();
@@ -1990,7 +1998,16 @@ static void dealWithLMBDroid(DROID *psDroid, SELECTION_TYPE selection)
 	const bool isSpectator = bMultiPlayer && NetPlay.players[selectedPlayer].isSpectator;
 	if (isSpectator)
 	{
-		console(_("%s - Hitpoints %d/%d - ID %d - %s"), droidGetName(psDroid), psDroid->body, psDroid->originalBody, psDroid->id, getDroidLevelName(psDroid));
+		if (droidUsesFuel(psDroid))
+		{
+			const uint32_t curL = (psDroid->fuel + 500u) / 1000u;
+			const uint32_t maxL = std::max<uint32_t>(1u, psDroid->maxFuel / 1000u);
+			console(_("%s - Hitpoints %d/%d - Fuel %u/%u L - ID %d - %s"), droidGetName(psDroid), psDroid->body, psDroid->originalBody, curL, maxL, psDroid->id, getDroidLevelName(psDroid));
+		}
+		else
+		{
+			console(_("%s - Hitpoints %d/%d - ID %d - %s"), droidGetName(psDroid), psDroid->body, psDroid->originalBody, psDroid->id, getDroidLevelName(psDroid));
+		}
 		return;
 	}
 
@@ -2148,8 +2165,18 @@ static void dealWithLMBDroid(DROID *psDroid, SELECTION_TYPE selection)
 	}
 	else // Clicked on allied unit with no other possible actions
 	{
-		console(_("%s - Allied - Hitpoints %d/%d - Experience %d, %s"), droidGetName(psDroid), psDroid->body, psDroid->originalBody,
-		        psDroid->experience / 65536, getDroidLevelName(psDroid));
+		if (droidUsesFuel(psDroid))
+		{
+			const uint32_t curL = (psDroid->fuel + 500u) / 1000u;
+			const uint32_t maxL = std::max<uint32_t>(1u, psDroid->maxFuel / 1000u);
+			console(_("%s - Allied - Hitpoints %d/%d - Fuel %u/%u L - Experience %d, %s"), droidGetName(psDroid), psDroid->body, psDroid->originalBody,
+			        curL, maxL, psDroid->experience / 65536, getDroidLevelName(psDroid));
+		}
+		else
+		{
+			console(_("%s - Allied - Hitpoints %d/%d - Experience %d, %s"), droidGetName(psDroid), psDroid->body, psDroid->originalBody,
+			        psDroid->experience / 65536, getDroidLevelName(psDroid));
+		}
 		FeedbackOrderGiven();
 	}
 }

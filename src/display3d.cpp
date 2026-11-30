@@ -94,7 +94,10 @@
 #include "ssr.h"
 #include "range_rings.h"
 #include "scene_effect_surfaces.h"
+#include "lib/widget/button.h"
+#include "power.h"
 #include "multistat.h"
+#include "multigifts.h"
 #include "animation.h"
 #include "faction.h"
 #include "wzcrashhandlingproviders.h"
@@ -1075,6 +1078,186 @@ static void setupConnectionStatusForm()
 		}
 
 		prevStatusMask = statusMask;
+	}
+}
+
+#define SCAV_TRUCE_HUD_ID 0xFA90
+
+class ScavengerTruceHudButton : public W_BUTTON
+{
+public:
+	ScavengerTruceHudButton() : W_BUTTON()
+	{
+		id = SCAV_TRUCE_HUD_ID;
+		style = WBUT_PLAIN;
+		setGeometry(0, 0, 214, 32);
+	}
+
+	std::string getTip() override
+	{
+		if (selectedPlayer >= MAX_PLAYERS)
+		{
+			return _("Scavenger Truce Status");
+		}
+		const uint32_t remMs = getScavengerTruceRemainingMs(selectedPlayer);
+		char tipBuf[160];
+		if (remMs > 0)
+		{
+			const uint32_t sec = (remMs + 999u) / 1000u;
+			ssprintf(tipBuf, _("Scavenger Truce Active (%02u:%02u left) - Right-click to end early"), sec / 60u, sec % 60u);
+		}
+		else
+		{
+			const int32_t cost = calcScavengerTruceCost(selectedPlayer);
+			ssprintf(tipBuf, _("Click to buy 10:00 Scavenger Truce for %d Energy (2 Derricks x 10m)"), cost);
+		}
+		return std::string(tipBuf);
+	}
+
+	void clicked(W_CONTEXT *, WIDGET_KEY key) override
+	{
+		if (selectedPlayer >= MAX_PLAYERS || (bMultiPlayer && NetPlay.players[selectedPlayer].isSpectator))
+		{
+			return;
+		}
+		const int scav = scavengerPlayer();
+		if (scav < 0)
+		{
+			return;
+		}
+		if (alliances[selectedPlayer][scav] == ALLIANCE_FORMED)
+		{
+			if (key == WKEY_SECONDARY)
+			{
+				cancelScavengerTruce(static_cast<uint8_t>(selectedPlayer), true);
+			}
+		}
+		else if (key == WKEY_PRIMARY)
+		{
+			requestScavengerTruce(static_cast<uint8_t>(selectedPlayer), true);
+		}
+	}
+
+	void display(int xOffset, int yOffset) override
+	{
+		if (!getWidgetsStatus() || scavengerPlayer() < 0)
+		{
+			return;
+		}
+		const int scav = scavengerPlayer();
+		int extraRows = 0;
+		for (unsigned p = 0; p < MAX_PLAYERS; ++p)
+		{
+			if (p != selectedPlayer && static_cast<int>(p) != scav && getScavengerTruceRemainingMs(p) > 0)
+			{
+				++extraRows;
+			}
+		}
+		const int boxW = 214;
+		const int boxH = 32 + extraRows * 16;
+		if (height() != boxH)
+		{
+			setGeometry(x(), y(), boxW, boxH);
+		}
+
+		const int x0 = xOffset + x();
+		const int y0 = yOffset + y();
+		const int x1 = x0 + boxW;
+		const int y1 = y0 + boxH;
+
+		const uint32_t ownRemMs = (selectedPlayer < MAX_PLAYERS) ? getScavengerTruceRemainingMs(selectedPlayer) : 0u;
+		const bool hovered = isHighlighted();
+
+		pie_UniTransBoxFill(x0, y0, x1, y1, pal_RGBA(10, 18, 30, hovered ? 215 : 180));
+		const PIELIGHT borderCol = (ownRemMs > 0)
+			? ((ownRemMs <= 60000u) ? pal_RGBA(255, 185, 50, 230) : WZCOL_LBLUE)
+			: (hovered ? WZCOL_TEXT_BRIGHT : WZCOL_FORM_LIGHT);
+		iV_Box(x0, y0, x1, y1, borderCol);
+
+		char lineBuf[96];
+		PIELIGHT textCol = WZCOL_TEXT_BRIGHT;
+		if (ownRemMs > 0)
+		{
+			const uint32_t totalSec = (ownRemMs + 999u) / 1000u;
+			ssprintf(lineBuf, _("Scav Truce: %02u:%02u"), totalSec / 60u, totalSec % 60u);
+			textCol = (ownRemMs <= 60000u) ? pal_RGBA(255, 205, 80, 255) : WZCOL_LBLUE;
+
+			// Progress bar inside bottom of primary row
+			const int barX0 = x0 + 8;
+			const int barX1 = x1 - 8;
+			const int barW = std::max(0, barX1 - barX0);
+			const int fillW = static_cast<int>((static_cast<uint64_t>(ownRemMs) * static_cast<uint64_t>(barW)) / (10u * 60u * GAME_TICKS_PER_SEC));
+			pie_UniTransBoxFill(barX0, y0 + 25, barX1, y0 + 29, pal_RGBA(0, 0, 0, 180));
+			if (fillW > 0)
+			{
+				pie_UniTransBoxFill(barX0, y0 + 25, barX0 + std::min(barW, fillW), y0 + 29, textCol);
+			}
+		}
+		else if (selectedPlayer < MAX_PLAYERS && !(bMultiPlayer && NetPlay.players[selectedPlayer].isSpectator))
+		{
+			const int32_t cost = calcScavengerTruceCost(selectedPlayer);
+			const bool canAfford = getPower(selectedPlayer) >= cost;
+			ssprintf(lineBuf, _("Scav Truce (10m): %d E"), cost);
+			textCol = canAfford ? pal_RGBA(120, 240, 150, 255) : WZCOL_TEXT_MEDIUM;
+		}
+		else
+		{
+			ssprintf(lineBuf, _("Scav Truces: %d active"), extraRows);
+			textCol = WZCOL_TEXT_MEDIUM;
+		}
+
+		primaryText.setText(lineBuf, font_small);
+		primaryText.render(x0 + 8, y0 + 18, textCol);
+
+		int rowIdx = 0;
+		for (unsigned p = 0; p < MAX_PLAYERS && rowIdx < 8; ++p)
+		{
+			if (p == selectedPlayer || static_cast<int>(p) == scav)
+			{
+				continue;
+			}
+			const uint32_t pRemMs = getScavengerTruceRemainingMs(p);
+			if (pRemMs == 0)
+			{
+				continue;
+			}
+			const uint32_t pSec = (pRemMs + 999u) / 1000u;
+			char otherBuf[96];
+			ssprintf(otherBuf, "%s: %02u:%02u", getPlayerName(p), pSec / 60u, pSec % 60u);
+			otherTexts[rowIdx].setText(otherBuf, font_small);
+			otherTexts[rowIdx].render(x0 + 8, y0 + 32 + rowIdx * 16 + 12, WZCOL_TEXT_BRIGHT);
+			++rowIdx;
+		}
+	}
+
+private:
+	WzText primaryText;
+	WzText otherTexts[8];
+};
+
+static void setupScavengerTruceHUD()
+{
+	if (!psWScreen || !psWScreen->psForm)
+	{
+		return;
+	}
+	const bool shouldShow = bMultiPlayer && scavengerPlayer() >= 0 && getWidgetsStatus();
+	WIDGET *existing = widgGetFromID(psWScreen, SCAV_TRUCE_HUD_ID);
+	if (!shouldShow)
+	{
+		if (existing != nullptr)
+		{
+			widgDelete(psWScreen, SCAV_TRUCE_HUD_ID);
+		}
+		return;
+	}
+	if (existing == nullptr)
+	{
+		auto hudBtn = std::make_shared<ScavengerTruceHudButton>();
+		hudBtn->setCalcLayout(LAMBDA_CALCLAYOUT_SIMPLE({
+			psWidget->move(std::max(160, static_cast<int>(pie_GetVideoBufferWidth()) - psWidget->width() - 16), 46);
+		}));
+		psWScreen->psForm->attach(hudBtn);
 	}
 }
 
@@ -5012,6 +5195,7 @@ void display3d_recordSceneOverlays(const gfx_api::RenderPassContext&)
 	}
 
 	setupConnectionStatusForm();
+	setupScavengerTruceHUD();
 
 	if (getWidgetsStatus() && !gamePaused())
 	{

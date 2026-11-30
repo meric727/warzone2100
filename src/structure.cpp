@@ -5877,6 +5877,11 @@ void printStructureInfo(STRUCTURE *psStructure)
 			        objInfo(psStructure->pFunctionality->rearmPad.psObj));
 		}
 		break;
+	case REF_FUEL_DEPOT:
+		console(_("%s - Hitpoints %d/%d - Refuel Range: %.1f tiles"),
+		        getLocalizedStatsName(psStructure->pStructureType), psStructure->body, psStructure->structureBody(),
+		        static_cast<float>(FUEL_DEPOT_RANGE) / static_cast<float>(TILE_UNITS));
+		break;
 	default:
 		console(_("%s - Hitpoints %d/%d"), getLocalizedStatsName(psStructure->pStructureType), psStructure->body, psStructure->structureBody());
 		if (dbgInputManager.debugMappingsAllowed())

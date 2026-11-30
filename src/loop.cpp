@@ -63,6 +63,7 @@
 #include "console.h"
 #include "power.h"
 #include "message.h"
+#include "multigifts.h"
 #include "bucket3d.h"
 #include "display3d.h"
 #include "warzoneconfig.h"
@@ -596,6 +597,11 @@ static void gameStateUpdate()
 
 	// update the command droids
 	cmdDroidUpdate();
+
+	if (bMultiPlayer)
+	{
+		updateScavengerTruces();
+	}
 
 	for (unsigned i = 0; i < MAX_PLAYERS; i++)
 	{

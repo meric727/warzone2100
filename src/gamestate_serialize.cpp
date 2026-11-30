@@ -63,6 +63,7 @@
 #include "weapondef.h"
 #include "droid.h"
 #include "order.h"
+#include "multigifts.h"
 #include "orderdef.h"
 #include "move.h"
 #include "transporter.h"    // transporterGet/SetLaunchTime (simMisc section)
@@ -385,6 +386,12 @@ static nlohmann::ordered_json writeDiplomacy()
 	j["allianceBits"] = std::move(jbits);
 
 	j["satUplinkBits"] = satuplinkbits;
+	nlohmann::ordered_json jtruce = nlohmann::ordered_json::array();
+	for (unsigned a = 0; a < MAX_PLAYER_SLOTS; ++a)
+	{
+		jtruce.push_back(getScavengerTruceEndTime(a));
+	}
+	j["scavengerTruceEndTime"] = std::move(jtruce);
 	return j;
 }
 
@@ -424,6 +431,15 @@ static void readDiplomacy(const nlohmann::ordered_json &j, uint32_t version)
 	}
 
 	satuplinkbits = static_cast<PlayerMask>(j.at("satUplinkBits").get<uint32_t>());
+	clearScavengerTruces();
+	if (j.contains("scavengerTruceEndTime") && j["scavengerTruceEndTime"].is_array())
+	{
+		const auto &jtruce = j["scavengerTruceEndTime"];
+		for (unsigned a = 0; a < std::min<size_t>(MAX_PLAYER_SLOTS, jtruce.size()); ++a)
+		{
+			setScavengerTruceEndTime(a, jtruce[a].get<uint32_t>());
+		}
+	}
 }
 
 // MARK: - Section: per-player power

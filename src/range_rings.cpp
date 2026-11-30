@@ -341,7 +341,14 @@ void gatherSelected()
 		{
 			continue;
 		}
-		push(s_sensor, psStruct, static_cast<float>(objSensorRange(psStruct)));
+		if (psStruct->pStructureType != nullptr && psStruct->pStructureType->type == REF_FUEL_DEPOT)
+		{
+			push(s_sensor, psStruct, static_cast<float>(FUEL_DEPOT_RANGE));
+		}
+		else
+		{
+			push(s_sensor, psStruct, static_cast<float>(objSensorRange(psStruct)));
+		}
 		pushWeaponAndMin(psStruct);
 	}
 

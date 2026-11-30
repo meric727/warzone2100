@@ -867,7 +867,7 @@
 		"breadth": 1,
 		"buildPoints": 500,
 		"buildPower": 50,
-		"height": 1,
+		"height": 2,
 		"hitpoints": 800,
 		"id": "A0FuelDepot",
 		"name": "Fuel Depot",
@@ -875,7 +875,7 @@
 		"resistance": 150,
 		"strength": "MEDIUM",
 		"structureModel": [
-			"mitanker.pie"
+			"blfueldp.pie"
 		],
 		"thermal": 10,
 		"type": "FUEL DEPOT",

@@ -844,13 +844,76 @@ private:
 		place({5}, {0}, Resize::width(50).wrap(lastMargin.wrap(structsLabel)));
 		place({6}, {0}, Resize::width(16).wrap(lastMargin.wrap(makeLabel(""))));
 
+		uint32_t nextRow = 1;
 		for (auto player = 0; player < MAX_CONNECTED_PLAYERS; player++)
 		{
 			if (isHumanPlayer(player) || (game.type == LEVEL_TYPE::SKIRMISH && player < game.maxPlayers && NetPlay.players[player].difficulty != AIDifficulty::DISABLED))
 			{
-				addPlayerWidgets(player, 1 + NetPlay.players[player].position);
+				uint32_t rowIdx = 1 + NetPlay.players[player].position;
+				addPlayerWidgets(player, rowIdx);
+				nextRow = std::max(nextRow, rowIdx + 1);
 			}
 		}
+		if (scavengerPlayer() >= 0 && scavengerPlayer() < MAX_PLAYERS)
+		{
+			addScavengerTruceRow(nextRow);
+		}
+	}
+
+	void addScavengerTruceRow(uint32_t row)
+	{
+		const uint32_t scavIdx = static_cast<uint32_t>(scavengerPlayer());
+		auto nameGrid = std::make_shared<GridLayout>();
+		nameGrid->place({0, 1, false}, {0}, std::make_shared<MultiMenuDroidView>(scavIdx));
+		scavNameLabel = makeLabel(_("Scavengers"));
+		nameGrid->place({1}, {0}, scavNameLabel);
+
+		auto alliancesGrid = std::make_shared<GridLayout>();
+		if (selectedPlayer < MAX_PLAYERS && !NetPlay.players[selectedPlayer].isSpectator)
+		{
+			W_BUTINIT sButInit;
+			sButInit.id = MULTIMENU_ALLIANCE_BASE + scavIdx;
+			sButInit.pTip = _("Buy 10:00 Scavenger Truce (2 Derricks x 10m Energy)");
+			sButInit.pDisplay = displayAllianceState;
+			sButInit.UserData = scavIdx;
+			sButInit.width = 35;
+			sButInit.height = 24;
+
+			auto truceButton = std::make_shared<W_BUTTON>(&sButInit);
+			truceButton->addOnClickHandler([scavIdx](W_BUTTON&) {
+				if (selectedPlayer >= MAX_PLAYERS)
+				{
+					return;
+				}
+				if (alliances[selectedPlayer][scavIdx] == ALLIANCE_FORMED)
+				{
+					cancelScavengerTruce(static_cast<uint8_t>(selectedPlayer), true);
+				}
+				else
+				{
+					requestScavengerTruce(static_cast<uint8_t>(selectedPlayer), true);
+				}
+			});
+			alliancesGrid->place({0}, {0}, Margin(0, 1, 0, 0).wrap(truceButton));
+		}
+
+		scavStatusLabel = makeLabel("");
+		scavStatusLabel->setTextAlignment(WzTextAlignment::WLAB_ALIGNRIGHT);
+		scavKillsLabel = makeLabel("");
+		scavKillsLabel->setTextAlignment(WzTextAlignment::WLAB_ALIGNRIGHT);
+		auto emptyUnits = makeLabel("");
+		auto emptyLast = makeLabel("");
+		auto emptyMute = std::make_shared<WIDGET>();
+		emptyMute->setGeometry(0, 0, 0, 0);
+
+		Margin margin(0, CELL_HORIZONTAL_PADDING);
+		place({0}, {row}, Margin(0, CELL_HORIZONTAL_PADDING, 0, 0).wrap(nameGrid));
+		place({1}, {row}, margin.wrap(Alignment::center().wrap(alliancesGrid)));
+		place({2}, {row}, margin.wrap(scavStatusLabel));
+		place({3}, {row}, margin.wrap(scavKillsLabel));
+		place({4}, {row}, margin.wrap(emptyUnits));
+		place({5}, {row}, margin.wrap(emptyLast));
+		place({6}, {row}, margin.wrap(Alignment::center().wrap(emptyMute)));
 	}
 
 	std::shared_ptr<W_LABEL> makeLabel(const char *text)
@@ -1242,6 +1305,36 @@ public:
 		timerLabel->setString(timerStr);
 		updatePlayersWidgets();
 
+		if (scavStatusLabel && scavengerPlayer() >= 0 && selectedPlayer < MAX_PLAYERS)
+		{
+			const uint32_t scavIdx = static_cast<uint32_t>(scavengerPlayer());
+			const auto scavCol = GetPlayerTextColor(alliances[selectedPlayer][scavIdx], scavIdx);
+			if (scavNameLabel)
+			{
+				scavNameLabel->setFontColour(scavCol);
+			}
+			scavStatusLabel->setFontColour(scavCol);
+			const uint32_t remMs = getScavengerTruceRemainingMs(selectedPlayer);
+			char statusBuf[64];
+			if (remMs > 0)
+			{
+				const uint32_t totalSec = (remMs + 999u) / 1000u;
+				ssprintf(statusBuf, "%02u:%02u", totalSec / 60u, totalSec % 60u);
+			}
+			else
+			{
+				ssprintf(statusBuf, _("%d E"), calcScavengerTruceCost(selectedPlayer));
+			}
+			scavStatusLabel->setString(statusBuf);
+			if (scavKillsLabel)
+			{
+				char kBuf[24];
+				ssprintf(kBuf, "%d", getMultiStats(scavIdx).recentKills);
+				scavKillsLabel->setFontColour(scavCol);
+				scavKillsLabel->setString(kBuf);
+			}
+		}
+
 		powerLabel->hide();
 		pingLabel->hide();
 		structsLabel->hide();
@@ -1263,6 +1356,9 @@ private:
 	std::shared_ptr<W_LABEL> timerLabel;
 	std::shared_ptr<W_LABEL> powerLabel;
 	std::shared_ptr<W_LABEL> pingLabel;
+	std::shared_ptr<W_LABEL> scavNameLabel;
+	std::shared_ptr<W_LABEL> scavStatusLabel;
+	std::shared_ptr<W_LABEL> scavKillsLabel;
 	std::shared_ptr<W_LABEL> structsLabel;
 	std::vector<PlayerWidgets> playersWidgets;
 };
