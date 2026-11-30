@@ -123,6 +123,8 @@ std::string version_getVersionedAppDirFolderName()
 
 	if (!versionedWriteDirFolderNameSuffix.empty())
 	{
+		std::replace(versionedWriteDirFolderNameSuffix.begin(), versionedWriteDirFolderNameSuffix.end(), '/', '-');
+		std::replace(versionedWriteDirFolderNameSuffix.begin(), versionedWriteDirFolderNameSuffix.end(), '\\', '-');
 #if defined(WZ_OS_WIN) || defined(WZ_OS_MAC)
 		versionedWriteDirFolderName += " ";
 #else
